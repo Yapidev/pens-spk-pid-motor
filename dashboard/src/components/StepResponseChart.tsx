@@ -1028,6 +1028,7 @@ export const StepResponseChart = React.memo(function StepResponseChart({
 
   return (
     <section
+      data-tour="oscilloscope"
       aria-labelledby="oscilloscope-heading"
       className="phoenix-card panel-isolated flex min-h-[340px] flex-1 flex-col overflow-hidden rounded-xl"
     >

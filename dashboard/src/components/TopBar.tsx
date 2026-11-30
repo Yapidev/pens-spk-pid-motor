@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   CircleStop,
   Download,
+  HelpCircle,
   Moon,
   OctagonAlert,
   PlugZap,
@@ -64,6 +65,7 @@ interface TopBarProps {
   onClearRecording: () => void;
   onExportCsv: () => void;
   onToggleTheme: () => void;
+  onStartTour: () => void;
   onEstop: () => void;
 }
 
@@ -109,6 +111,7 @@ export const TopBar = React.memo(function TopBar({
   onClearRecording,
   onExportCsv,
   onToggleTheme,
+  onStartTour,
   onEstop,
 }: TopBarProps) {
   const isConnected = connectionStatus === "connected";
@@ -213,6 +216,7 @@ export const TopBar = React.memo(function TopBar({
 
         {/* Center: Modern Flat Tab Navigation (Vercel / Linear style — zero dots, crisp underline) */}
         <nav
+          data-tour="top-nav"
           aria-label="Navigasi utama"
           className="flex items-center gap-1 overflow-x-auto"
         >
@@ -257,7 +261,7 @@ export const TopBar = React.memo(function TopBar({
 
         {/* Right: Cohesive Grouped Controls */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="flex items-center gap-1">
+          <div data-tour="source-selector" className="flex items-center gap-1">
             <Select
               value={connectionMode}
               onValueChange={(v) => onChangeMode(v as ConnectionMode)}
@@ -367,8 +371,8 @@ export const TopBar = React.memo(function TopBar({
 
           <span className="hidden h-4 w-px bg-border sm:block" aria-hidden="true" />
 
-          {/* Grouped Logger + Theme */}
-          <div className="flex items-center gap-1">
+          {/* Grouped Logger + Theme + Tour + E-STOP */}
+          <div data-tour="logger-estop" className="flex items-center gap-1">
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -445,29 +449,45 @@ export const TopBar = React.memo(function TopBar({
               </TooltipTrigger>
               <TooltipContent>Ganti tema gelap / terang</TooltipContent>
             </Tooltip>
-          </div>
 
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                disabled={hydrated && !isConnected}
-                onClick={onEstop}
-                className={cn(
-                  "h-8 gap-1.5 rounded-lg px-3 font-mono text-xs font-semibold tracking-wide text-white shadow-none",
-                  isEstop
-                    ? "bg-[#991b1b] hover:bg-[#991b1b] dark:bg-[#991b1b]"
-                    : "bg-[var(--accent-danger)] hover:bg-[#b91c1c] dark:bg-[var(--accent-danger)] dark:hover:bg-[#b91c1c]"
-                )}
-              >
-                <OctagonAlert aria-hidden="true" className="size-3.5 shrink-0" />
-                <span>{isEstop ? "E-STOP AKTIF" : "E-STOP"}</span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Emergency Stop instan (ESC)</TooltipContent>
-          </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  onClick={onStartTour}
+                  aria-label="Panduan penggunaan dashboard"
+                  className="size-8 rounded-lg border-input bg-[var(--bg-canvas)] text-[var(--ink-secondary)] shadow-none hover:border-[var(--border-strong)] hover:text-foreground dark:bg-[var(--bg-canvas)]"
+                >
+                  <HelpCircle aria-hidden="true" className="size-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Panduan interaktif dashboard</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={hydrated && !isConnected}
+                  onClick={onEstop}
+                  className={cn(
+                    "ml-0.5 h-8 gap-1.5 rounded-lg px-3 font-mono text-xs font-semibold tracking-wide text-white shadow-none",
+                    isEstop
+                      ? "bg-[#991b1b] hover:bg-[#991b1b] dark:bg-[#991b1b]"
+                      : "bg-[var(--accent-danger)] hover:bg-[#b91c1c] dark:bg-[var(--accent-danger)] dark:hover:bg-[#b91c1c]"
+                  )}
+                >
+                  <OctagonAlert aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span>{isEstop ? "E-STOP AKTIF" : "E-STOP"}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Emergency Stop instan (ESC)</TooltipContent>
+            </Tooltip>
+          </div>
         </div>
       </div>
     </header>

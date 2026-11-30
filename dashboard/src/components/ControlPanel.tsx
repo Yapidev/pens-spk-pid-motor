@@ -94,6 +94,10 @@ export const ControlPanel = React.memo(function ControlPanel({
   const [rampInput, setRampInput] = useState(String(advancedConfig.rampRate));
   const [imaxInput, setImaxInput] = useState(String(advancedConfig.currentLimitAmp));
   const [calibrationOpen, setCalibrationOpen] = useState(false);
+  const [powerPulse, setPowerPulse] = useState<{
+    seq: number;
+    dir: "on" | "off";
+  } | null>(null);
 
   const isRunning = runState === 1;
   const isEstop = runState === 2;
@@ -113,6 +117,8 @@ export const ControlPanel = React.memo(function ControlPanel({
   )?.id;
 
   const handleTogglePower = () => {
+    const nextDir: "on" | "off" = isRunning ? "off" : "on";
+    setPowerPulse((prev) => ({ seq: (prev?.seq ?? 0) + 1, dir: nextDir }));
     if (isRunning) {
       onCommand("STOP");
     } else {
@@ -126,7 +132,10 @@ export const ControlPanel = React.memo(function ControlPanel({
       className="flex w-full shrink-0 flex-col gap-3 xl:w-[372px] xl:min-h-0"
     >
       {/* CARD A: Drive Control (Mode + Tactile Power Switch + Setpoint) */}
-      <section className="phoenix-card flex shrink-0 flex-col gap-3 rounded-xl p-4">
+      <section
+        data-tour="drive-control"
+        className="phoenix-card flex shrink-0 flex-col gap-3 rounded-xl p-4"
+      >
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xs font-semibold tracking-tight text-foreground">
             Kendali Motor
@@ -201,37 +210,95 @@ export const ControlPanel = React.memo(function ControlPanel({
           </button>
         </div>
 
-        {/* Tactile Power Row (Clean matte ring, no neon bloom) */}
-        <div className="flex items-center justify-between rounded-lg border border-border bg-[var(--bg-canvas)] px-3.5 py-2.5">
+        {/* Tactile Power Row with Animated Radial Ring & ON/OFF Ripple */}
+        <div className="flex items-center justify-between rounded-lg border border-border bg-[var(--bg-canvas)] px-3.5 py-2">
           <div className="flex flex-col">
             <span className="text-[0.6875rem] text-muted-foreground">Status Drive</span>
-            <span className="font-mono text-xs font-semibold text-foreground">
+            <span
+              className={cn(
+                "font-mono text-xs font-semibold transition-colors duration-200",
+                isRunning
+                  ? "text-foreground"
+                  : isEstop || isStall
+                    ? "text-[var(--accent-danger-ink)]"
+                    : "text-muted-foreground"
+              )}
+            >
               {isRunning ? "Aktif" : isEstop ? "E-Stop" : isStall ? "Fault" : "Siaga"}
             </span>
           </div>
 
-          <button
-            type="button"
-            aria-pressed={isRunning}
-            aria-label={isRunning ? "Hentikan motor" : "Jalankan motor"}
-            disabled={isDisabled}
-            onClick={handleTogglePower}
-            data-active={isRunning ? "true" : "false"}
-            className="phoenix-power-ring inline-flex size-12 items-center justify-center rounded-full border border-[var(--border-control)] text-foreground transition-colors hover:border-[var(--accent-phoenix)] disabled:opacity-50"
-          >
-            <Power
+          <div className="relative flex size-16 items-center justify-center">
+            {/* One-shot ignition / cutoff shockwave ring */}
+            {powerPulse ? (
+              <span
+                key={powerPulse.seq}
+                aria-hidden="true"
+                className={cn(
+                  "pointer-events-none absolute inset-1 rounded-full border-2",
+                  powerPulse.dir === "on"
+                    ? "power-ripple-on border-[var(--accent-phoenix)]"
+                    : "power-ripple-off border-[var(--ink-secondary)]"
+                )}
+              />
+            ) : null}
+
+            {/* Segmented radial orbit ring (rotates smoothly while motor is ON) */}
+            <svg
               aria-hidden="true"
+              viewBox="0 0 64 64"
               className={cn(
-                "size-5",
-                isRunning ? "text-[var(--accent-phoenix)]" : "text-[var(--ink-secondary)]"
+                "pointer-events-none absolute inset-0 size-16 transition-opacity duration-300",
+                isRunning
+                  ? "power-orbit-active opacity-100"
+                  : "opacity-30"
               )}
-            />
-          </button>
+            >
+              <circle
+                cx="32"
+                cy="32"
+                r="29"
+                fill="none"
+                stroke={isRunning ? "var(--accent-phoenix)" : "var(--border-control)"}
+                strokeWidth="2"
+                strokeDasharray="10 6 4 6"
+                strokeLinecap="round"
+              />
+            </svg>
+
+            <button
+              type="button"
+              aria-pressed={isRunning}
+              aria-label={isRunning ? "Hentikan motor" : "Jalankan motor"}
+              disabled={isDisabled}
+              onClick={handleTogglePower}
+              data-active={isRunning ? "true" : "false"}
+              className="phoenix-power-ring relative z-10 inline-flex size-12 items-center justify-center rounded-full border-2 border-[var(--border-control)] text-foreground transition-transform duration-150 hover:scale-105 hover:border-[var(--accent-phoenix)] active:scale-90 disabled:opacity-50"
+            >
+              <span
+                key={powerPulse?.seq ?? 0}
+                className={cn(
+                  "inline-flex items-center justify-center",
+                  powerPulse ? "power-snap" : undefined
+                )}
+              >
+                <Power
+                  aria-hidden="true"
+                  className={cn(
+                    "size-5 transition-transform duration-200",
+                    isRunning
+                      ? "scale-105 text-[var(--accent-phoenix)]"
+                      : "scale-95 text-[var(--ink-secondary)]"
+                  )}
+                />
+              </span>
+            </button>
+          </div>
 
           <div className="flex flex-col items-end gap-1">
             <span
               className={cn(
-                "font-mono text-[0.6875rem] font-semibold",
+                "font-mono text-[0.6875rem] font-semibold transition-colors duration-200",
                 isRunning ? "text-[var(--accent-sp)]" : "text-muted-foreground"
               )}
             >
@@ -424,7 +491,10 @@ export const ControlPanel = React.memo(function ControlPanel({
       </section>
 
       {/* CARD B: Output Motor Gauge + PID Gains (Balanced natural spacing, zero awkward void) */}
-      <section className="phoenix-card flex min-h-0 flex-1 flex-col gap-4 rounded-xl p-4 xl:overflow-y-auto">
+      <section
+        data-tour="pid-tuning"
+        className="phoenix-card flex min-h-0 flex-1 flex-col gap-4 rounded-xl p-4 xl:overflow-y-auto"
+      >
         <div>
           <div className="mb-1 flex items-center justify-between">
             <h2 className="text-xs font-semibold tracking-tight text-foreground">

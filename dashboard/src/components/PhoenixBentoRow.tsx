@@ -167,7 +167,10 @@ export const PhoenixBentoRow = React.memo(function PhoenixBentoRow({
   ];
 
   return (
-    <div className="grid shrink-0 grid-cols-1 gap-3 md:grid-cols-3">
+    <div
+      data-tour="bento-details"
+      className="grid shrink-0 grid-cols-1 gap-3 md:grid-cols-3"
+    >
       {/* CARD 1: Respon Step (Clean 2x3 Metric Grid — numbers lead, zero decorative icons) */}
       <section
         aria-label="Detail sistem dan metrik respon step"

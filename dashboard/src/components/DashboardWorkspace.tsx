@@ -11,6 +11,7 @@ import React, {
 import { AutoTunePanel } from "@/components/AutoTunePanel";
 import { ComparePanel } from "@/components/ComparePanel";
 import { ControlPanel } from "@/components/ControlPanel";
+import { OnboardingTour } from "@/components/OnboardingTour";
 import { PhoenixBentoRow } from "@/components/PhoenixBentoRow";
 import { SerialConsole } from "@/components/SerialConsole";
 import { StepResponseChart } from "@/components/StepResponseChart";
@@ -80,8 +81,9 @@ export function DashboardWorkspace() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  // Active Phoenix top-nav view
+  // Active Phoenix top-nav view & first-visit Spotlight Tour
   const [activeView, setActiveView] = useState<WorkspaceView>("dashboard");
+  const [tourOpen, setTourOpen] = useState(false);
 
   // Throttled HUD state
   const [latestSample, setLatestSample] = useState<TelemetrySample | null>(null);
@@ -558,7 +560,17 @@ export function DashboardWorkspace() {
     setWebSerialSupported(detectWebSerialSupport());
     void startSimulator();
 
+    let tourTimer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      if (window.localStorage.getItem("spk-pid-tour-v1") !== "1") {
+        tourTimer = setTimeout(() => setTourOpen(true), 600);
+      }
+    } catch {
+      // Abaikan jika localStorage tidak tersedia
+    }
+
     return () => {
+      if (tourTimer) clearTimeout(tourTimer);
       clearPendingTimers();
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
       if (simulatorRef.current) simulatorRef.current.stop();
@@ -1029,6 +1041,20 @@ export function DashboardWorkspace() {
     }
   }, []);
 
+  const handleStartTour = useCallback(() => {
+    setActiveView("dashboard");
+    setTourOpen(true);
+  }, []);
+
+  const handleCloseTour = useCallback(() => {
+    setTourOpen(false);
+    try {
+      window.localStorage.setItem("spk-pid-tour-v1", "1");
+    } catch {
+      // Abaikan jika localStorage diblokir
+    }
+  }, []);
+
   const handleToggleTheme = useCallback(() => {
     const { resolved, followingSystem } = toggleColorScheme();
     showNotice(
@@ -1087,6 +1113,7 @@ export function DashboardWorkspace() {
         onClearRecording={handleClearRecording}
         onExportCsv={handleExportCsv}
         onToggleTheme={handleToggleTheme}
+        onStartTour={handleStartTour}
         onEstop={handleEstop}
       />
 
@@ -1200,6 +1227,12 @@ export function DashboardWorkspace() {
           onUpdateAdvancedConfig={handleUpdateAdvancedConfig}
         />
       </main>
+
+      <OnboardingTour
+        open={tourOpen}
+        onClose={handleCloseTour}
+        onEnsureView={handleChangeView}
+      />
     </TooltipProvider>
   );
 }

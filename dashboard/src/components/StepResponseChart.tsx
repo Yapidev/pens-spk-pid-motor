@@ -1059,32 +1059,45 @@ export const StepResponseChart = React.memo(function StepResponseChart({
               </span>
             </div>
 
-            <div className="flex items-baseline gap-1.5">
-              <span
-                aria-hidden="true"
-                className="inline-block h-0.5 w-3 self-center border-t-2 border-dashed border-[var(--accent-sp-bright)]"
-              />
-              <span className="font-sans text-[0.6875rem] text-muted-foreground">
-                SP
-              </span>
-              <span className="text-sm font-semibold text-[var(--accent-sp)]">
-                {liveSp.toFixed(0)}
-              </span>
-            </div>
+            {latestSample?.mode === 0 ? (
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-sans text-[0.6875rem] text-muted-foreground">
+                  Open-Loop
+                </span>
+                <span className="text-sm font-semibold text-[var(--accent-sp)]">
+                  PWM {latestSample.pwm}
+                </span>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-baseline gap-1.5">
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-0.5 w-3 self-center border-t-2 border-dashed border-[var(--accent-sp-bright)]"
+                  />
+                  <span className="font-sans text-[0.6875rem] text-muted-foreground">
+                    SP
+                  </span>
+                  <span className="text-sm font-semibold text-[var(--accent-sp)]">
+                    {liveSp.toFixed(0)}
+                  </span>
+                </div>
 
-            <div className="hidden items-baseline gap-1.5 sm:flex">
-              <span className="font-sans text-[0.6875rem] text-muted-foreground">
-                Error
-              </span>
-              <span
-                className={cn(
-                  "text-sm font-semibold",
-                  inBand ? "text-[var(--accent-ok)]" : "text-foreground"
-                )}
-              >
-                {liveErr >= 0 ? `+${liveErr.toFixed(1)}` : liveErr.toFixed(1)}
-              </span>
-            </div>
+                <div className="hidden items-baseline gap-1.5 sm:flex">
+                  <span className="font-sans text-[0.6875rem] text-muted-foreground">
+                    Error
+                  </span>
+                  <span
+                    className={cn(
+                      "text-sm font-semibold",
+                      inBand ? "text-[var(--accent-ok)]" : "text-foreground"
+                    )}
+                  >
+                    {liveErr >= 0 ? `+${liveErr.toFixed(1)}` : liveErr.toFixed(1)}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
 
           <Button

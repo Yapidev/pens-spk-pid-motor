@@ -43,6 +43,7 @@ interface ControlPanelProps {
   draftManualPwm: number;
   autoSendPid: boolean;
   pprValue: number;
+  encInvert: boolean;
   advancedConfig: AdvancedControlConfig;
   onChangeDraftPid: (next: PIDParams) => void;
   onApplyPid: (gains?: PIDParams) => void;
@@ -53,6 +54,7 @@ interface ControlPanelProps {
   onSwitchMode: (mode: ControlMode) => void;
   onCommand: (cmd: "START" | "STOP" | "RESET" | "SYNC" | "CLEARFAULT") => void;
   onApplyPpr: (ppr: number) => void;
+  onToggleEncInvert: (invert: boolean) => void;
   onUpdateAdvancedConfig: (patch: Partial<AdvancedControlConfig>) => void;
 }
 
@@ -78,6 +80,7 @@ export const ControlPanel = React.memo(function ControlPanel({
   draftManualPwm,
   autoSendPid,
   pprValue,
+  encInvert,
   advancedConfig,
   onChangeDraftPid,
   onApplyPid,
@@ -88,6 +91,7 @@ export const ControlPanel = React.memo(function ControlPanel({
   onSwitchMode,
   onCommand,
   onApplyPpr,
+  onToggleEncInvert,
   onUpdateAdvancedConfig,
 }: ControlPanelProps) {
   const [pprInput, setPprInput] = useState(String(pprValue));
@@ -317,13 +321,6 @@ export const ControlPanel = React.memo(function ControlPanel({
             </Button>
           </div>
         </div>
-
-        {connected && runState === 0 ? (
-          <p className="rounded-md border border-[var(--accent-warn-border)] bg-[var(--accent-warn-bg)] px-2.5 py-1.5 text-[0.6875rem] leading-snug text-[var(--accent-warn)]">
-            Drive masih Siaga — tekan tombol <strong>Power</strong> di atas atau{" "}
-            <strong>Step Test</strong> untuk memutar motor.
-          </p>
-        ) : null}
 
         {/* Setpoint / Manual PWM Section */}
         {activeMode === 1 ? (
@@ -725,6 +722,17 @@ export const ControlPanel = React.memo(function ControlPanel({
                   />
                 </div>
               </div>
+              <label className="flex cursor-pointer items-center justify-between rounded-lg border border-border bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--ink-secondary)]">
+                <span>Balik Arah Encoder (ENCINV)</span>
+                <Switch
+                  size="sm"
+                  disabled={isDisabled}
+                  aria-label="Balik arah pembacaan encoder"
+                  checked={encInvert}
+                  onCheckedChange={onToggleEncInvert}
+                  className="data-[state=checked]:bg-[var(--accent-phoenix)]"
+                />
+              </label>
               <Button
                 type="button"
                 variant="outline"

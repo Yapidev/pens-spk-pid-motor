@@ -28,6 +28,7 @@ import {
   encodeMode,
   encodePID,
   encodePpr,
+  encodeEncoderInvert,
   encodeRampRate,
   encodeSetpoint,
   encodeVoltageComp,
@@ -103,6 +104,7 @@ export function DashboardWorkspace() {
   const [draftManualPwm, setDraftManualPwm] = useState(120);
   const [autoSendPid, setAutoSendPid] = useState(true);
   const [pprValue, setPprValue] = useState(1320);
+  const [encInvert, setEncInvert] = useState(true);
 
   // 2-DOF Feedforward, Voltage Comp, Ramp & Current Safety
   const [advancedConfig, setAdvancedConfig] = useState<AdvancedControlConfig>({
@@ -831,23 +833,37 @@ export function DashboardWorkspace() {
     [sendRawCommand, showNotice]
   );
 
+  const handleToggleEncInvert = useCallback(
+    (invert: boolean) => {
+      setEncInvert(invert);
+      sendRawCommand(encodeEncoderInvert(invert));
+      showNotice(invert ? "Arah encoder dibalik (ENCINV=1)" : "Arah encoder normal (ENCINV=0)");
+    },
+    [sendRawCommand, showNotice]
+  );
+
   // --- Auto System Identification (FOPDT) ---
+  const preIdentifyModeRef = useRef<ControlMode>(1);
+
   const handleCancelIdentify = useCallback(() => {
     clearIdentifyTimers();
     setIsIdentifying(false);
     setIdentifyProgressPct(0);
     sendRawCommand(encodeCommand("STOP"));
+    sendRawCommand(encodeMode(preIdentifyModeRef.current));
     showNotice("Identifikasi FOPDT dibatalkan");
   }, [clearIdentifyTimers, sendRawCommand, showNotice]);
 
   const handleStartIdentify = useCallback(
     (stepPwm: number) => {
       clearIdentifyTimers();
+      preIdentifyModeRef.current = latestSampleRef.current?.mode ?? 1;
       setIsIdentifying(true);
       setIdentifyProgressPct(5);
       setFopdtModel(null);
       setAutoTuneCandidates([]);
       setShowFopdtOverlay(false);
+      setDraftManualPwm(stepPwm);
 
       plotSamplesRef.current = [];
       telemetryVersionRef.current++;
@@ -880,6 +896,7 @@ export function DashboardWorkspace() {
         identifyFinishTimerRef.current = setTimeout(() => {
           clearIdentifyTimers();
           sendRawCommand(encodeCommand("STOP"));
+          sendRawCommand(encodeMode(preIdentifyModeRef.current));
           setIsIdentifying(false);
           setIdentifyProgressPct(100);
 
@@ -1284,6 +1301,7 @@ export function DashboardWorkspace() {
           draftManualPwm={draftManualPwm}
           autoSendPid={autoSendPid}
           pprValue={pprValue}
+          encInvert={encInvert}
           advancedConfig={advancedConfig}
           onChangeDraftPid={handleChangeDraftPid}
           onApplyPid={handleApplyPid}
@@ -1294,6 +1312,7 @@ export function DashboardWorkspace() {
           onSwitchMode={handleSwitchMode}
           onCommand={handleCommand}
           onApplyPpr={handleApplyPpr}
+          onToggleEncInvert={handleToggleEncInvert}
           onUpdateAdvancedConfig={handleUpdateAdvancedConfig}
         />
       </main>

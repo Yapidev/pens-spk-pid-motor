@@ -281,6 +281,10 @@ export function encodePpr(ppr: number): string {
   return `PPR:${Math.max(1, Math.min(20000, ppr)).toFixed(1)}`;
 }
 
+export function encodeEncoderInvert(invert: boolean): string {
+  return `ENCINV:${invert ? 1 : 0}`;
+}
+
 export function encodeCommand(
   cmd: "START" | "STOP" | "ESTOP" | "RESET" | "SYNC" | "CLEARFAULT"
 ): string {

@@ -318,6 +318,13 @@ export const ControlPanel = React.memo(function ControlPanel({
           </div>
         </div>
 
+        {connected && runState === 0 ? (
+          <p className="rounded-md border border-[var(--accent-warn-border)] bg-[var(--accent-warn-bg)] px-2.5 py-1.5 text-[0.6875rem] leading-snug text-[var(--accent-warn)]">
+            Drive masih Siaga — tekan tombol <strong>Power</strong> di atas atau{" "}
+            <strong>Step Test</strong> untuk memutar motor.
+          </p>
+        ) : null}
+
         {/* Setpoint / Manual PWM Section */}
         {activeMode === 1 ? (
           <div className="space-y-2">

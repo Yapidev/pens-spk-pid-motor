@@ -22,12 +22,18 @@
 #define LINK_TIMEOUT_MS        2500UL    // Watchdog: heartbeat PC hilang selama ini -> motor stop
                                          // (2,5 s: browser membatasi timer tab tersembunyi ke 1 Hz)
 
-// Aktifkan Hardware Timer Interrupt TC1 Ch0 (TC3_IRQn) pada Arduino DUE (SAM3X8E).
+// Aktifkan Hardware Timer Interrupt TC1 Ch0 (TC3_IRQn) & 12-bit PWM/ADC pada Arduino DUE (SAM3X8E).
 // Catatan: TC3 tidak dipakai oleh PWM Pin 2 (TC0), Pin 3 (TC7), atau Pin 10 (TC7).
 #if defined(ARDUINO_ARCH_SAM)
   #define USE_DUE_HW_TIMER     1
+  #define DUE_HIGH_RES_IO      1         // 12-bit ADC (0..4095) & 12-bit PWM (0..4095) native SAM3X8E
+  #define ADC_MAX_COUNTS       4096.0f
+  #define PWM_HW_MAX           4095
 #else
   #define USE_DUE_HW_TIMER     0
+  #define DUE_HIGH_RES_IO      0
+  #define ADC_MAX_COUNTS       1024.0f
+  #define PWM_HW_MAX           255
 #endif
 
 // --- LCD Keypad Shield 16x2 (Standard Pinout Modul Praktikum PENS) ---
@@ -42,15 +48,24 @@
 #if BOARD_PROFILE_PENS_DUE
   // Backlight LCD Shield via PWM Pin 10 (Modul Praktikum 4 PENS)
   #define PIN_LCD_BACKLIGHT    10
-  #define LCD_BACKLIGHT_PWM    50        // 0-255 (sesuai kode modul praktikum)
-
-  // Threshold ADC tombol LCD Keypad Shield (Modul Praktikum 4 PENS, 10-bit)
-  #define KEY_NONE_MIN         1000
-  #define KEY_RIGHT_MAX        50
-  #define KEY_UP_MAX           250
-  #define KEY_DOWN_MAX         450
-  #define KEY_LEFT_MAX         650
-  #define KEY_SELECT_MAX       950
+  #if DUE_HIGH_RES_IO
+    #define LCD_BACKLIGHT_PWM  800       // ~50/255 pada skala 12-bit (0-4095)
+    // Threshold ADC tombol LCD Keypad Shield pada resolusi 12-bit (0-4095)
+    #define KEY_NONE_MIN       4000
+    #define KEY_RIGHT_MAX      200
+    #define KEY_UP_MAX         1000
+    #define KEY_DOWN_MAX       1800
+    #define KEY_LEFT_MAX       2600
+    #define KEY_SELECT_MAX     3800
+  #else
+    #define LCD_BACKLIGHT_PWM  50        // 0-255 (10-bit/8-bit fallback)
+    #define KEY_NONE_MIN       1000
+    #define KEY_RIGHT_MAX      50
+    #define KEY_UP_MAX         250
+    #define KEY_DOWN_MAX       450
+    #define KEY_LEFT_MAX       650
+    #define KEY_SELECT_MAX     950
+  #endif
 
   // --- Motor DC Built-in Quadrature Encoder (Feedback RPM & Arah CW/CCW) ---
   // Modul PENS: Encoder encMotor(50, 52) — di Arduino DUE semua pin digital mendukung interrupt

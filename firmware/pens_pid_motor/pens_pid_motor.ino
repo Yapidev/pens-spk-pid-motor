@@ -255,44 +255,51 @@ void TC3_Handler() {
 // FUNGSI AKTUATOR MOTOR BIDIRECTIONAL & SENSOR TEGANGAN / ARUS
 // ============================================================================
 
-void applyMotorPwm(int16_t pwmValue) {
-  const int16_t clamped = constrain(pwmValue, (int16_t)PWM_MIN, (int16_t)PWM_MAX);
-  g_currentPwm = clamped;
-  const int16_t mag = (clamped < 0) ? -clamped : clamped;
+void applyMotorPwmFloat(float pwmFloat) {
+  const float clampedF = constrain(pwmFloat, (float)PWM_MIN, (float)PWM_MAX);
+  g_currentPwm = (int16_t)lroundf(clampedF);
+  const float absF = fabsf(clampedF);
+  // Peta langsung skala -255..+255 ke resolusi PWM hardware (12-bit 0..4095 di DUE = 16x lebih halus)
+  const int16_t hwMag = (int16_t)constrain(
+      (long)lroundf(absF * ((float)PWM_HW_MAX / 255.0f)), 0L, (long)PWM_HW_MAX);
 
 #if MOTOR_DRIVER_MODE == 0
   // H-Bridge 3-pin (L298N / L293D / TB6612)
-  if (clamped == 0) {
+  if (hwMag == 0) {
     digitalWrite(PIN_MOTOR_IN1, LOW);
     digitalWrite(PIN_MOTOR_IN2, LOW);
     analogWrite(PIN_MOTOR_PWM, 0);
-  } else if (clamped > 0) {
+  } else if (clampedF > 0.0f) {
     digitalWrite(PIN_MOTOR_IN1, HIGH);
     digitalWrite(PIN_MOTOR_IN2, LOW);
-    analogWrite(PIN_MOTOR_PWM, mag);
+    analogWrite(PIN_MOTOR_PWM, hwMag);
   } else {
     digitalWrite(PIN_MOTOR_IN1, LOW);
     digitalWrite(PIN_MOTOR_IN2, HIGH);
-    analogWrite(PIN_MOTOR_PWM, mag);
+    analogWrite(PIN_MOTOR_PWM, hwMag);
   }
 #elif MOTOR_DRIVER_MODE == 1
   // Single DIR + PWM (Cytron MD10C)
-  digitalWrite(PIN_MOTOR_IN1, (clamped >= 0) ? HIGH : LOW);
-  analogWrite(PIN_MOTOR_PWM, mag);
+  digitalWrite(PIN_MOTOR_IN1, (clampedF >= 0.0f) ? HIGH : LOW);
+  analogWrite(PIN_MOTOR_PWM, hwMag);
 #elif MOTOR_DRIVER_MODE == 2
   // Dual PWM (BTS7960 / IBT-2): RPWM = PIN_MOTOR_PWM (Pin 2), LPWM = PIN_MOTOR_IN1 (Pin 3)
-  if (clamped > 0) {
+  if (clampedF > 0.0f && hwMag > 0) {
     analogWrite(PIN_MOTOR_IN1, 0);
-    analogWrite(PIN_MOTOR_PWM, mag);
-  } else if (clamped < 0) {
+    analogWrite(PIN_MOTOR_PWM, hwMag);
+  } else if (clampedF < 0.0f && hwMag > 0) {
     analogWrite(PIN_MOTOR_PWM, 0);
-    analogWrite(PIN_MOTOR_IN1, mag);
+    analogWrite(PIN_MOTOR_IN1, hwMag);
   } else {
     // Active Stop Brake (RPWM=0, LPWM=0)
     analogWrite(PIN_MOTOR_PWM, 0);
     analogWrite(PIN_MOTOR_IN1, 0);
   }
 #endif
+}
+
+void applyMotorPwm(int16_t pwmValue) {
+  applyMotorPwmFloat((float)pwmValue);
 }
 
 float computeFeedforwardPwm(float spRpm) {
@@ -349,21 +356,29 @@ void startMotor() {
 }
 
 void updateSupplyVoltage() {
-  const int rawAdc = analogRead(PIN_VOLTAGE_ADC);
+  long adcSum = 0;
+  for (uint8_t i = 0; i < 4; i++) {
+    adcSum += analogRead(PIN_VOLTAGE_ADC);
+  }
+  const float rawAdc = (float)adcSum * 0.25f;
 #if VOLTAGE_FALLBACK_DEMO
-  if (rawAdc < 10) {
+  if (rawAdc < (ADC_MAX_COUNTS * 0.01f)) {
     g_supplyVoltage = VOLTAGE_NOMINAL_24V;
     return;
   }
 #endif
-  const float measuredV = ((float)rawAdc * ADC_VREF / 1024.0f) * VOLTAGE_DIVIDER_RATIO;
+  const float measuredV = (rawAdc * ADC_VREF / ADC_MAX_COUNTS) * VOLTAGE_DIVIDER_RATIO;
   g_supplyVoltage = (VOLTAGE_EMA_ALPHA * measuredV) + ((1.0f - VOLTAGE_EMA_ALPHA) * g_supplyVoltage);
 }
 
 void updateMotorCurrent() {
 #if defined(PIN_CURRENT_ADC)
-  const int rawAdc = analogRead(PIN_CURRENT_ADC);
-  const float iReadMv = ((float)rawAdc * (ADC_VREF * 1000.0f)) / 1024.0f;
+  long adcSum = 0;
+  for (uint8_t i = 0; i < 4; i++) {
+    adcSum += analogRead(PIN_CURRENT_ADC);
+  }
+  const float rawAdc = (float)adcSum * 0.25f;
+  const float iReadMv = (rawAdc * (ADC_VREF * 1000.0f)) / ADC_MAX_COUNTS;
   float measuredAmp = (iReadMv - g_acsOffsetMv) / ACS712_MV_PER_AMP;
   if (measuredAmp < 0.0f) measuredAmp = -measuredAmp;
   if (g_currentPwm == 0 && measuredAmp < 0.04f) {
@@ -934,10 +949,10 @@ void runControlStep(uint32_t nowMs, float dtSec, long pulses, uint32_t edgeUs) {
     g_rampedSetpointRpm = g_targetSetpointRpm;
   }
 
-  // 4. Hitung perintah PWM mentah (2-DOF PID + V-Comp atau Open-Loop)
-  int16_t desiredPwm = 0;
+  // 4. Hitung perintah PWM kontinu (-255..+255 -> 12-bit 0..4095 di DUE)
+  float desiredPwmFloat = 0.0f;
   if (!g_running || g_estopLatched || g_stallFault) {
-    desiredPwm = 0;
+    desiredPwmFloat = 0.0f;
     g_lastFfPwm = 0.0f;
     pid.reset(g_filteredRpm);
   } else if (g_mode == MODE_CLOSED_PID) {
@@ -948,11 +963,10 @@ void runControlStep(uint32_t nowMs, float dtSec, long pulses, uint32_t edgeUs) {
     // batas itu agar integral tidak terus menumpuk (windup) selama arus dibatasi.
     const float outLimit = (g_currentLimitAmp > 0.05f) ? g_pwmCurrentCap : (float)PWM_MAX;
     pid.setOutputLimits(-outLimit, outLimit);
-    const float uPwm = pid.compute(g_rampedSetpointRpm, g_filteredRpm, dtSec, uFf, vScale);
-    desiredPwm = (int16_t)lroundf(uPwm);
+    desiredPwmFloat = pid.compute(g_rampedSetpointRpm, g_filteredRpm, dtSec, uFf, vScale);
   } else {
     g_lastFfPwm = 0.0f;
-    desiredPwm = g_manualPwm;
+    desiredPwmFloat = (float)g_manualPwm;
   }
 
   // 5. Soft Current Limiter berbasis ACS712 (A11)
@@ -973,8 +987,7 @@ void runControlStep(uint32_t nowMs, float dtSec, long pulses, uint32_t edgeUs) {
         g_currentLimited = true;
       }
     }
-    const int16_t capInt = (int16_t)g_pwmCurrentCap;
-    desiredPwm = constrain(desiredPwm, (int16_t)(-capInt), capInt);
+    desiredPwmFloat = constrain(desiredPwmFloat, -g_pwmCurrentCap, g_pwmCurrentCap);
   } else {
     g_pwmCurrentCap = 255.0f;
     g_currentLimited = false;
@@ -982,12 +995,12 @@ void runControlStep(uint32_t nowMs, float dtSec, long pulses, uint32_t edgeUs) {
 
   // 6. Stall Fault Guard (PWM aktif / terbatasi arus tapi rotor macet > STALL_TIMEOUT_MS)
   if (g_running && !g_estopLatched && !g_stallFault) {
-    const int16_t absPwm = (desiredPwm < 0) ? -desiredPwm : desiredPwm;
-    if ((absPwm >= STALL_PWM_THRESHOLD || g_currentLimited) && fabsf(g_filteredRpm) < STALL_RPM_THRESHOLD) {
+    const float absPwm = fabsf(desiredPwmFloat);
+    if ((absPwm >= (float)STALL_PWM_THRESHOLD || g_currentLimited) && fabsf(g_filteredRpm) < STALL_RPM_THRESHOLD) {
       g_stallTimerMs += (uint32_t)(dtSec * 1000.0f + 0.5f);
       if (g_stallTimerMs >= STALL_TIMEOUT_MS) {
         g_stallFault = true;
-        desiredPwm = 0;
+        desiredPwmFloat = 0.0f;
         stopMotorImmediate(false);
         sendAck("FAULT", "STALL");
       }
@@ -998,8 +1011,8 @@ void runControlStep(uint32_t nowMs, float dtSec, long pulses, uint32_t edgeUs) {
     g_stallTimerMs = 0;
   }
 
-  // 7. Terapkan PWM ke driver IBT-2 & kirim frame telemetri real-time
-  applyMotorPwm(desiredPwm);
+  // 7. Terapkan PWM 12-bit halus ke driver IBT-2 & kirim frame telemetri real-time
+  applyMotorPwmFloat(desiredPwmFloat);
   sendTelemetryFrame(nowMs);
 }
 
@@ -1009,6 +1022,10 @@ void runControlStep(uint32_t nowMs, float dtSec, long pulses, uint32_t edgeUs) {
 
 void setup() {
   Serial.begin(SERIAL_BAUD_RATE);
+#if DUE_HIGH_RES_IO
+  analogReadResolution(12);
+  analogWriteResolution(12);
+#endif
 
   // Konfigurasi pin Motor Driver
   pinMode(PIN_MOTOR_PWM, OUTPUT);
@@ -1055,7 +1072,7 @@ void setup() {
   for (uint8_t i = 0; i < 16; i++) {
     updateSupplyVoltage();
 #if defined(PIN_CURRENT_ADC)
-    acsMvSum += ((float)analogRead(PIN_CURRENT_ADC) * (ADC_VREF * 1000.0f)) / 1024.0f;
+    acsMvSum += ((float)analogRead(PIN_CURRENT_ADC) * (ADC_VREF * 1000.0f)) / ADC_MAX_COUNTS;
 #endif
     delay(8);
   }

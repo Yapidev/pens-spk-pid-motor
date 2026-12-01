@@ -186,9 +186,10 @@ void isrMotorEncoder() {
 
   // Cap waktu tepi untuk estimator periode dan M/T
   const uint32_t nowUs = micros();
+  const bool wasStopped = (nowUs - g_lastEdgeUs) > 250000UL;
   g_lastEdgeUs = nowUs;
-  if (step != g_cycleDir) {
-    // arah berbalik: siklus yang sedang berjalan tidak sah
+  if (step != g_cycleDir || wasStopped) {
+    // arah berbalik atau baru bergerak lagi setelah diam: siklus berjalan tidak sah
     g_cycleDir = step;
     g_edgeInCycle = 0;
     g_cycleStartUs = nowUs;

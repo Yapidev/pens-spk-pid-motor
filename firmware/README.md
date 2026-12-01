@@ -55,7 +55,7 @@ Layar LCD memiliki 3 halaman yang dapat digeser menggunakan tombol **LEFT / RIGH
 
 ### Read (`MC -> Dashboard`, 20 Hz via `TC3`)
 ```text
-T,<timestamp_ms>,<sp_rpm>,<actual_rpm>,<error_rpm>,<pwm_signed>,<voltage_v>,<kp>,<ki>,<kd>,<mode>,<run_state>,<current_a>,<u_ff_pwm>,<flags>
+T,<timestamp_ms>,<sp_rpm>,<actual_rpm>,<error_rpm>,<pwm_signed>,<voltage_v>,<kp>,<ki>,<kd>,<mode>,<run_state>,<current_a>,<u_ff_pwm>,<flags>,<rpm_frekuensi>,<rpm_periode>,<rpm_mt>,<seq>*<CRC16>
 ```
 - `mode`: `0` = Open-Loop, `1` = Closed-Loop 2-DOF PID
 - `run_state`: `0` = Stopped, `1` = Running, `2` = E-Stop Latched, `3` = Stall Fault
@@ -77,6 +77,19 @@ T,<timestamp_ms>,<sp_rpm>,<actual_rpm>,<error_rpm>,<pwm_signed>,<voltage_v>,<kp>
 | `PPR:<val>` | Kalibrasi PPR encoder output tanpa re-upload | `PPR:1320` |
 
 ---
+
+### Integritas Link (v2.1)
+- Semua baris dari firmware berakhiran `*XXXX`: CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`) dari isi baris, 4 digit heksadesimal. Contoh: `HB*F1EC`.
+- Perintah dari PC yang berakhiran `*XXXX` diverifikasi; jika salah, firmware membalas `ACK,NAK,<jumlah>` dan perintah diabaikan. Perintah tanpa akhiran tetap diterima (untuk Serial Monitor).
+- `<seq>` = nomor urut frame telemetri 0..255; lompatan berarti ada frame hilang.
+- `<flags>` bit 5 = link hilang (watchdog).
+- `ACK,SP/KP/KI/KD/PWM/ILIM/RAMP/PPR` berisi nilai yang benar-benar diterapkan setelah dibatasi.
+
+| Perintah | Fungsi |
+| :--- | :--- |
+| `HB` | Heartbeat. Setelah `HB` pertama, watchdog aktif: tanpa baris valid selama `LINK_TIMEOUT_MS` (2,5 s) motor dihentikan dan firmware mengirim `ACK,FAULT,LINK` |
+| `WD:<0|1>` | Matikan / hidupkan watchdog link |
+| `EST:<0|1|2>` | Estimator RPM untuk umpan balik PID: 0 = frekuensi (default), 1 = periode, 2 = M/T |
 
 ## 4. Cara Upload ke Arduino DUE
 

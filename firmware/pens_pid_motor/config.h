@@ -19,6 +19,8 @@
 #define PID_SAMPLE_TIME_MS     50UL      // Ts = 0.05 detik (20 Hz deterministik)
 #define TELEMETRY_INTERVAL_MS  50UL      // 20 Hz (sinkron dengan sampling PID)
 #define LCD_REFRESH_MS         150UL     // Refresh LCD non-blocking (~6.6 Hz)
+#define LINK_TIMEOUT_MS        2500UL    // Watchdog: heartbeat PC hilang selama ini -> motor stop
+                                         // (2,5 s: browser membatasi timer tab tersembunyi ke 1 Hz)
 
 // Aktifkan Hardware Timer Interrupt TC1 Ch0 (TC3_IRQn) pada Arduino DUE (SAM3X8E).
 // Catatan: TC3 tidak dipakai oleh PWM Pin 2 (TC0), Pin 3 (TC7), atau Pin 10 (TC7).

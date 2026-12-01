@@ -16,6 +16,7 @@ import { PhoenixBentoRow } from "@/components/PhoenixBentoRow";
 import { SerialConsole } from "@/components/SerialConsole";
 import { StepResponseChart } from "@/components/StepResponseChart";
 import { TopBar, type WorkspaceView } from "@/components/TopBar";
+import { DataTablePanel } from "@/components/DataTablePanel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { computeStepMetrics, EMPTY_METRICS } from "@/lib/metrics";
 import { MotorPlantSimulator } from "@/lib/motorSimulator";
@@ -31,6 +32,8 @@ import {
   encodeSetpoint,
   encodeVoltageComp,
   parseSerialLine,
+  frameLine,
+  encodeEstimator,
 } from "@/lib/protocol";
 import { computeAutoTunings, identifyFopdt } from "@/lib/systemId";
 import { toggleColorScheme } from "@/lib/theme";
@@ -45,6 +48,7 @@ import type {
   PIDParams,
   SavedRunSnapshot,
   SerialLogEntry,
+  LinkStats,
   StepMetrics,
   TelemetrySample,
 } from "@/types/telemetry";
@@ -142,6 +146,11 @@ export function DashboardWorkspace() {
   const transportRef = useRef<SerialTransport | null>(null);
   const simulatorRef = useRef<MotorPlantSimulator | null>(null);
   const sessionOriginMsRef = useRef<number | null>(null);
+  // Integritas link: firmware v2.1+ mengumumkan CRC=1, setelah itu semua perintah diberi CRC
+  const deviceCrcRef = useRef(false);
+  const lastSeqRef = useRef<number | null>(null);
+  const linkStatsRef = useRef<LinkStats>({ frames: 0, lostFrames: 0, crcErrors: 0, naks: 0 });
+  const [estimatorSel, setEstimatorSel] = useState(0);
   const initialSyncedRef = useRef(false);
   const lastRemoteSpRef = useRef<number | null>(null);
   const lastLocalEditMsRef = useRef(0);
@@ -277,8 +286,22 @@ export function DashboardWorkspace() {
     (rawLine: string) => {
       const parsed = parseSerialLine(rawLine, sessionOriginMsRef.current);
 
+      if (parsed.type === "crcError") {
+        linkStatsRef.current.crcErrors++;
+        return;
+      }
+
       if (parsed.type === "telemetry") {
         const s = parsed.sample;
+
+        const stats = linkStatsRef.current;
+        stats.frames++;
+        if (s.seq !== undefined) {
+          if (lastSeqRef.current !== null) {
+            stats.lostFrames += (s.seq - lastSeqRef.current - 1 + 256) % 256;
+          }
+          lastSeqRef.current = s.seq;
+        }
 
         if (
           sessionOriginMsRef.current === null ||
@@ -360,10 +383,21 @@ export function DashboardWorkspace() {
         appendLog("RX", `ACK,${parsed.key},${parsed.value}`);
         if (parsed.key === "FAULT" && parsed.value === "STALL") {
           showNotice("STALL FAULT: Proteksi arus/rotor aktif");
+        } else if (parsed.key === "FAULT" && parsed.value === "LINK") {
+          showNotice("WATCHDOG: heartbeat PC hilang, motor dihentikan");
+        } else if (parsed.key === "NAK") {
+          linkStatsRef.current.naks++;
+        } else if (parsed.key === "EST") {
+          const sel = Number.parseInt(parsed.value, 10);
+          if (Number.isFinite(sel)) setEstimatorSel(sel);
         }
       } else if (parsed.type === "info") {
         if (parsed.info.ppr !== null) {
           setPprValue(parsed.info.ppr);
+        }
+        deviceCrcRef.current = parsed.info.crc === true;
+        if (parsed.info.estimator != null) {
+          setEstimatorSel(parsed.info.estimator);
         }
         appendLog("RX", rawLine);
       } else if (parsed.raw) {
@@ -382,10 +416,33 @@ export function DashboardWorkspace() {
       if (connectionModeRef.current === "simulator" && simulatorRef.current) {
         simulatorRef.current.sendCommand(clean);
       } else if (transportRef.current) {
-        void transportRef.current.sendLine(clean);
+        void transportRef.current.sendLine(deviceCrcRef.current ? frameLine(clean) : clean);
       }
     },
     [appendLog]
+  );
+
+  // Heartbeat 4 Hz ke firmware. Jika berhenti > 2,5 s (kabel lepas, browser macet),
+  // watchdog firmware menghentikan motor.
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (
+        connectionModeRef.current !== "simulator" &&
+        deviceCrcRef.current &&
+        transportRef.current
+      ) {
+        void transportRef.current.sendLine(frameLine("HB"));
+      }
+    }, 250);
+    return () => clearInterval(id);
+  }, []);
+
+  const handleSelectEstimator = useCallback(
+    (sel: number) => {
+      setEstimatorSel(sel);
+      sendRawCommand(encodeEstimator(sel));
+    },
+    [sendRawCommand]
   );
 
   const clearIdentifyTimers = useCallback(() => {
@@ -506,6 +563,10 @@ export function DashboardWorkspace() {
 
     const transport = transportRef.current;
     if (!transport) return;
+
+    deviceCrcRef.current = false;
+    lastSeqRef.current = null;
+    linkStatsRef.current = { frames: 0, lostFrames: 0, crcErrors: 0, naks: 0 };
 
     const callbacks = {
       onLine: handleIncomingLine,
@@ -1159,6 +1220,17 @@ export function DashboardWorkspace() {
               }
               onSync={() => handleCommand("SYNC")}
             />
+          ) : activeView === "table" ? (
+            <div className="phoenix-card shrink-0 overflow-hidden rounded-xl">
+              <DataTablePanel
+                samplesRef={plotSamplesRef}
+                telemetryVersionRef={telemetryVersionRef}
+                linkStatsRef={linkStatsRef}
+                estimatorSel={estimatorSel}
+                canSelectEstimator={connected && connectionMode !== "simulator"}
+                onSelectEstimator={handleSelectEstimator}
+              />
+            </div>
           ) : activeView === "autotune" ? (
             <div className="phoenix-card shrink-0 overflow-hidden rounded-xl">
               <AutoTunePanel

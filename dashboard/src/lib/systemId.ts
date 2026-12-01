@@ -20,6 +20,16 @@ export function identifyFopdt(
     return null;
   }
 
+  // Saat step yang sebenarnya = frame pertama yang melaporkan PWM baru. Firmware menerapkan
+  // PWM lalu langsung mengirim frame itu, jadi latensi perintah serial (0..1 periode sampling)
+  // tidak ikut terhitung sebagai dead time.
+  const appliedIdx = samples.findIndex(
+    (s) => s.elapsedSec >= stepStartSec - 0.001 && Math.abs(s.pwm - stepPwm) <= 2
+  );
+  if (appliedIdx >= 0) {
+    stepStartSec = samples[appliedIdx].elapsedSec;
+  }
+
   // Ambil sampel dari saat step diterapkan ke depan
   const postStep = samples.filter((s) => s.elapsedSec >= stepStartSec - 0.001);
   if (postStep.length < 15) {

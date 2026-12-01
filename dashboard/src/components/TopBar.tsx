@@ -36,7 +36,7 @@ import type {
   RunState,
 } from "@/types/telemetry";
 
-export type WorkspaceView = "dashboard" | "autotune" | "compare" | "serial";
+export type WorkspaceView = "dashboard" | "table" | "autotune" | "compare" | "serial";
 
 interface TopBarProps {
   hydrated: boolean;
@@ -137,6 +137,7 @@ export const TopBar = React.memo(function TopBar({
     meta?: string;
   }> = [
     { id: "dashboard", label: "Dashboard" },
+    { id: "table", label: "Tabel RPM" },
     {
       id: "autotune",
       label: "Auto-Tune",

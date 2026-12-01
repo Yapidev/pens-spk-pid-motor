@@ -11,6 +11,7 @@ export type ParsedMessage =
   | { type: "telemetry"; sample: TelemetrySample }
   | { type: "ack"; key: string; value: string }
   | { type: "info"; info: DeviceInfo }
+  | { type: "crcError"; raw: string }
   | { type: "unknown"; raw: string };
 
 export const EMPTY_FLAGS: TelemetryFlags = {
@@ -19,7 +20,27 @@ export const EMPTY_FLAGS: TelemetryFlags = {
   currentLimited: false,
   rampEnabled: false,
   hwTimerActive: false,
+  linkLost: false,
 };
+
+/** CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF), sama dengan firmware. "123456789" -> 0x29B1 */
+export function crc16Ccitt(text: string): number {
+  let crc = 0xffff;
+  for (let i = 0; i < text.length; i++) {
+    crc ^= (text.charCodeAt(i) & 0xff) << 8;
+    for (let b = 0; b < 8; b++) {
+      crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  return crc;
+}
+
+/** Tambahkan akhiran *XXXX (CRC-16 heksadesimal) ke satu baris perintah. */
+export function frameLine(line: string): string {
+  return `${line}*${crc16Ccitt(line).toString(16).toUpperCase().padStart(4, "0")}`;
+}
+
+const CRC_SUFFIX_RE = /\*([0-9A-Fa-f]{4})$/;
 
 function decodeFlags(mask: number): TelemetryFlags {
   if (!Number.isFinite(mask) || mask <= 0) return EMPTY_FLAGS;
@@ -29,6 +50,7 @@ function decodeFlags(mask: number): TelemetryFlags {
     currentLimited: (mask & (1 << 2)) !== 0,
     rampEnabled: (mask & (1 << 3)) !== 0,
     hwTimerActive: (mask & (1 << 4)) !== 0,
+    linkLost: (mask & (1 << 5)) !== 0,
   };
 }
 
@@ -46,9 +68,19 @@ export function parseSerialLine(
   rawLine: string,
   sessionOriginMs: number | null
 ): ParsedMessage {
-  const line = rawLine.trim();
+  let line = rawLine.trim();
   if (!line) {
     return { type: "unknown", raw: "" };
+  }
+
+  // Baris berakhiran *XXXX diverifikasi; yang rusak dibuang, tidak pernah diplot.
+  const crcMatch = CRC_SUFFIX_RE.exec(line);
+  if (crcMatch) {
+    const body = line.slice(0, crcMatch.index);
+    if (crc16Ccitt(body) !== Number.parseInt(crcMatch[1], 16)) {
+      return { type: "crcError", raw: line };
+    }
+    line = body;
   }
 
   // 1. Format CSV Terstruktur:
@@ -70,6 +102,11 @@ export function parseSerialLine(
       const currentAmp = parts.length >= 13 ? Number.parseFloat(parts[12]) : 0;
       const ffPwm = parts.length >= 14 ? Number.parseFloat(parts[13]) : 0;
       const flagMask = parts.length >= 15 ? Number.parseInt(parts[14], 10) : 0;
+      const hasEstimators = parts.length >= 19;
+      const rpmFreq = hasEstimators ? Number.parseFloat(parts[15]) : Number.NaN;
+      const rpmPeriod = hasEstimators ? Number.parseFloat(parts[16]) : Number.NaN;
+      const rpmMt = hasEstimators ? Number.parseFloat(parts[17]) : Number.NaN;
+      const seq = hasEstimators ? Number.parseInt(parts[18], 10) : Number.NaN;
 
       if (
         Number.isFinite(timestampMs) &&
@@ -96,6 +133,10 @@ export function parseSerialLine(
             currentAmp: Number.isFinite(currentAmp) ? Math.max(0, currentAmp) : 0,
             ffPwm: Number.isFinite(ffPwm) ? ffPwm : 0,
             flags: decodeFlags(flagMask),
+            rpmFreq: Number.isFinite(rpmFreq) ? rpmFreq : undefined,
+            rpmPeriod: Number.isFinite(rpmPeriod) ? rpmPeriod : undefined,
+            rpmMt: Number.isFinite(rpmMt) ? rpmMt : undefined,
+            seq: Number.isFinite(seq) ? seq : undefined,
             kp: Number.isFinite(kp) ? kp : 0,
             ki: Number.isFinite(ki) ? ki : 0,
             kd: Number.isFinite(kd) ? kd : 0,
@@ -123,6 +164,8 @@ export function parseSerialLine(
     const pprPart = parts.find((p) => p.startsWith("PPR="));
     const encPart = parts.find((p) => p.startsWith("ENC="));
     const timerPart = parts.find((p) => p.startsWith("TIMER="));
+    const estPart = parts.find((p) => p.startsWith("EST="));
+    const est = estPart ? Number.parseInt(estPart.slice(4), 10) : Number.NaN;
     const ppr = pprPart ? Number.parseFloat(pprPart.slice(4)) : null;
     return {
       type: "info",
@@ -132,6 +175,8 @@ export function parseSerialLine(
         ppr: Number.isFinite(ppr) ? ppr : null,
         encMode: encPart ? encPart.slice(4) : null,
         timerMode: timerPart ? timerPart.slice(6) : null,
+        crc: parts.includes("CRC=1"),
+        estimator: Number.isFinite(est) ? est : null,
       },
     };
   }
@@ -222,6 +267,11 @@ export function encodeManualPwm(pwm: number): string {
 
 export function encodeMode(mode: ControlMode): string {
   return `MODE:${mode}`;
+}
+
+/** Estimator RPM untuk umpan balik PID: 0 = frekuensi, 1 = periode, 2 = M/T */
+export function encodeEstimator(sel: number): string {
+  return `EST:${Math.max(0, Math.min(2, Math.round(sel)))}`;
 }
 
 export function encodePpr(ppr: number): string {

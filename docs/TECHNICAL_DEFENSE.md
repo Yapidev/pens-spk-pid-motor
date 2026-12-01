@@ -6,16 +6,19 @@ Dokumen ini disusun khusus untuk menjawab **2 kriteria penilaian dosen Sistem Pe
 
 ---
 
-## 1. Ringkasan 6 Pembeda Teknis Utama
+## 1. Ringkasan 9 Pembeda Teknis Utama
 
 | # | Fitur Teknis | Kelompok Umum | Project Kita (v2.0) | File Implementasi |
 | :-: | :--- | :--- | :--- | :--- |
-| 1 | **Hard Real-Time Sampling (`TC3`)** | Polling `millis()` / `delay()` (rawan jitter saat `lcd.print()`) | Hardware Timer Interrupt **SAM3X8E `TC1 Ch0` (`TC3_IRQn`)** tepat **20 Hz (50.000 ms)** yang mengunci pulsa encoder langsung di ISR (`jitter < 2 µs`) | `firmware/pens_pid_motor/pens_pid_motor.ino` |
+| 1 | **Hard Real-Time Sampling (`TC3`)** | Polling `millis()` / `delay()` (rawan jitter saat `lcd.print()`) | Hardware Timer Interrupt **SAM3X8E `TC1 Ch0` (`TC3_IRQn`)** tepat **20 Hz (50.000 ms)** yang mengunci pulsa encoder langsung di ISR (jendela ukur ditentukan timer hardware, bukan `loop()`) | `firmware/pens_pid_motor/pens_pid_motor.ino` |
 | 2 | **4× Quadrature Gray-Code LUT** | Interrupt `RISING` 1× satu arah | Interrupt `CHANGE` pada Pin 50 & 52 + tabel Gray-Code 16-state (anti-glitch, resolusi 4× lebih halus, membaca arah CW `+RPM` & CCW `-RPM`) | `firmware/pens_pid_motor/pens_pid_motor.ino` |
 | 3 | **Auto System ID (FOPDT) & Auto-Tune** | Menebak `Kp, Ki, Kd` (*trial & error*) | Open-Loop Step Test otomatis → identifikasi model **$G(s) = \frac{K e^{-\theta s}}{\tau s + 1}$** (Metode 2-Titik Smith + $R^2$) → hitung analitis **IMC, Cohen-Coon, Ziegler-Nichols, dan $K_{\text{ff}}$** | `dashboard/src/lib/systemId.ts` |
 | 4 | **Arsitektur 2-DOF PID + Kompensasi Tegangan 24V (`A10`)** | 1-DOF PID murni; sensor tegangan hanya pajangan LCD | **Feedforward ($K_{\text{ff}}\cdot\text{SP} + u_{\text{dz}}$)** + **Voltage Scaling ($V_{\text{nom}}/V_{\text{aktual}}$)** aktif di dalam *control loop*, lengkap dengan Anti-Windup 2-DOF & Bumpless Transfer | `firmware/pens_pid_motor/pid_controller.h` |
-| 5 | **Proteksi Aktif Arus ACS712 (`A11`) & Stall Guard** | Sensor arus hanya tampil angka; driver IBT-2 rawan panas saat poros ditahan | **Soft Current Limiter** (derating PWM halus jika $I > I_{\text{limit}}$) + **Stall Fault Guard** (cutoff otomatis jika `|PWM| ≥ 90` & `|RPM| < 5` selama `> 1.5 s`, kode `FL` di LCD) | `firmware/pens_pid_motor/pens_pid_motor.ino` |
+| 5 | **Proteksi Aktif Arus ACS712 (`A11`) & Stall Guard** | Sensor arus hanya tampil angka; driver IBT-2 rawan panas saat poros ditahan | **Soft Current Limiter** (derating PWM halus jika $I > I_{\text{limit}}$) + **Stall Fault Guard** (cutoff otomatis jika `|PWM| ≥ 45` & `|RPM| < 5` selama `> 1.5 s`, kode `FL` di LCD) | `firmware/pens_pid_motor/pens_pid_motor.ino` |
 | 6 | **Bidirectional CW/CCW ($\pm 700$ RPM), Ramp & A/B Ghost Overlay** | Putar 1 arah, step mendadak, tidak bisa bandingkan run | Dual-PWM IBT-2 (`RPWM` Pin 2 / `LPWM` Pin 3) $\pm 255$, **Trapezoidal Ramp Slew-Rate Limiter**, dan **Overlay A/B** hingga 3 kurva pada sumbu $t - t_0$ yang sama | `StepResponseChart.tsx`, `ComparePanel.tsx` |
+| 7 | **Tiga estimator RPM (frekuensi, periode, M/T)** | Satu metode (hitung pulsa per jendela) | Ketiganya dihitung bersamaan dari pulsa yang sama, dikirim tiap frame, dan estimator umpan balik PID bisa dipilih live (`EST:0/1/2`). Simpangan baku tiap metode tampil di tab **Tabel RPM** | `pens_pid_motor.ino` (`runControlStep`), `DataTablePanel.tsx` |
+| 8 | **Integritas link: CRC-16 + nomor urut + ACK nilai terterap** | Teks polos tanpa pemeriksaan | Tiap baris berakhiran `*XXXX` (CRC-16/CCITT-FALSE). Perintah ber-CRC salah ditolak (`NAK`), frame rusak dibuang dashboard, frame hilang dihitung dari nomor urut, dan ACK berisi nilai setelah dibatasi firmware | `pens_pid_motor.ino`, `protocol.ts` |
+| 9 | **Watchdog link** | Motor terus berputar jika laptop terputus | Dashboard mengirim heartbeat `HB` 4 Hz; jika hilang `> 2,5 s` firmware menghentikan motor (`LK` di LCD, `ACK,FAULT,LINK`) | `pens_pid_motor.ino` (`loop`) |
 
 ---
 
@@ -25,6 +28,12 @@ Dokumen ini disusun khusus untuk menjawab **2 kriteria penilaian dosen Sistem Pe
 $$\text{RPM}(k) = \frac{\Delta N_{\text{4x}}}{\text{PPR}_{\text{4x}}} \cdot \frac{60}{T_s}$$
 - $\Delta N_{\text{4x}}$ dikunci atomik di dalam `TC3_Handler()` tepat setiap $T_s = 0.05\text{ s}$, lalu dihaluskan dengan filter EMA ($\alpha = 0.40$) untuk menekan *quantization noise* encoder.
 - Tanda $\Delta N_{\text{4x}}$ menentukan arah putaran (`+` = CW, `-` = CCW).
+
+### A2. Tiga Estimator RPM dari Pulsa yang Sama
+$$\text{RPM}_{\text{frek}} = \frac{N}{\text{PPR}}\cdot\frac{60}{T_s}, \qquad \text{RPM}_{\text{periode}} = \frac{60 \cdot 4}{\text{PPR}\cdot T_{\text{siklus}}}, \qquad \text{RPM}_{M/T} = \frac{N}{\text{PPR}}\cdot\frac{60}{t_{\text{tepi}}(k) - t_{\text{tepi}}(k-1)}$$
+- **Frekuensi:** resolusi tetap $\frac{60}{\text{PPR}\cdot T_s} = \frac{60}{1320 \cdot 0.05} \approx 0.91$ RPM per hitungan, jadi galat relatifnya besar di RPM rendah.
+- **Periode:** $T_{\text{siklus}}$ = waktu satu siklus quadrature (4 tepi) diukur dengan `micros()`. Halus di RPM rendah, tetapi di RPM tinggi siklusnya hanya ratusan µs sehingga resolusi 1 µs mulai terasa.
+- **M/T:** jumlah pulsa $N$ dibagi selang waktu antara tepi terakhir dua jendela berurutan, sehingga jendela ukur selalu memuat pulsa utuh dan galat ±1 hitungan hilang di seluruh rentang kecepatan.
 
 ### B. Identifikasi Model Plant FOPDT (Metode 2-Titik Smith)
 Dari respon Open-Loop Step $\Delta u = \text{PWM}_{\text{step}}$ (misal $0 \to 160$), dicari waktu saat respon mencapai $28.3\%$ ($t_{28.3}$) dan $63.2\%$ ($t_{63.2}$) dari perubahan *steady-state* $\Delta y = y_\infty - y_0$:
@@ -51,7 +60,7 @@ $$u_{\text{total}}(k) = \operatorname{clamp}\!\left(\left(u_{\text{ff}}(k) + u_{
 - Bila $I_{\text{aktual}} > I_{\text{limit}}$ (default `3.5 A`), batas atas PWM sementara ($\text{PWM}_{\text{cap}}$) diturunkan secara proporsional per tick:
   $$\text{PWM}_{\text{cap}} \leftarrow \max\!\left(45,\; \text{PWM}_{\text{cap}} - 35\,(I_{\text{aktual}} - I_{\text{limit}})\right)$$
   dan pulih bertahap (`+12 PWM/tick`) ketika arus kembali aman.
-- Bila $|\text{PWM}| \ge 90$ tetapi $|\text{RPM}| < 5$ terus-menerus selama $\ge 1.5\text{ s}$, firmware mengunci **STALL FAULT** (`PWM = 0`, LCD menampilkan `FL`) untuk melindungi motor dan H-Bridge IBT-2.
+- Bila $|\text{PWM}| \ge 45$ tetapi $|\text{RPM}| < 5$ terus-menerus selama $\ge 1.5\text{ s}$, firmware mengunci **STALL FAULT** (`PWM = 0`, LCD menampilkan `FL`) untuk melindungi motor dan H-Bridge IBT-2.
 
 ---
 
@@ -78,8 +87,11 @@ $$u_{\text{total}}(k) = \operatorname{clamp}\!\left(\left(u_{\text{ff}}(k) + u_{
 
 ## 4. Pertanyaan yang Sering Ditanyakan Dosen & Jawabannya
 
+- **Q: Bagaimana kalau data serial rusak atau kabel USB lepas saat motor berputar?**
+  - **A:** Setiap baris membawa CRC-16/CCITT-FALSE (`*XXXX`). Baris rusak dibuang dan dihitung di tab **Tabel RPM** (`CRC salah`, `hilang`, `NAK`). Jika heartbeat `HB` dari dashboard hilang lebih dari 2,5 s, watchdog firmware menghentikan motor. Watchdog baru aktif setelah heartbeat pertama, jadi modul tetap bisa dipakai tanpa PC lewat LCD dan knob.
+
 - **Q: Kenapa pakai Hardware Timer `TC3` (`TC1 Ch0`) dan bukan `TC0` atau `millis()`?**
-  - **A:** Di Arduino DUE (SAM3X8E), `TC0` dipakai oleh PWM Pin 2 (`RPWM` driver IBT-2), jadi menggunakan `TC0` akan merusak PWM motor. `TC1 Ch0` (`TC3_IRQn`) bebas dari seluruh pin PWM (2, 3, 10). Dengan mengunci `g_motorPulses` langsung di `TC3_Handler()`, jendela pengukuran kecepatan tepat `50.000 ms` (jitter `< 2 µs`) walau `loop()` sedang menulis ke LCD 16×2 atau Serial.
+  - **A:** Di Arduino DUE (SAM3X8E), `TC0` dipakai oleh PWM Pin 2 (`RPWM` driver IBT-2), jadi menggunakan `TC0` akan merusak PWM motor. `TC1 Ch0` (`TC3_IRQn`) bebas dari seluruh pin PWM (2, 3, 10). Dengan mengunci `g_motorPulses` langsung di `TC3_Handler()`, jendela pengukuran kecepatan tetap `50 ms` walau `loop()` sedang menulis ke LCD 16×2 atau Serial.
 - **Q: Kenapa tidak pakai PID saja? Apa untungnya tambah Feedforward 2-DOF?**
   - **A:** PID murni bersifat *reaktif*—ia baru menghasilkan PWM setelah muncul error, sehingga untuk cepat butuh $K_p$ besar yang rawan *overshoot*. Feedforward $u_{\text{ff}} = K_{\text{ff}}\cdot\text{SP} + u_{\text{dz}}$ langsung memberi ~95% PWM yang dibutuhkan berdasarkan model plant $K$ (proaktif), sehingga PID tinggal mengoreksi sisa 5% error dan gangguan beban.
 - **Q: Kenapa nilai `PPR` bisa dikalibrasi live dari dashboard?**

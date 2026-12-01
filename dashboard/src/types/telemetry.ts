@@ -10,6 +10,7 @@ export interface TelemetryFlags {
   currentLimited: boolean;
   rampEnabled: boolean;
   hwTimerActive: boolean;
+  linkLost: boolean; // watchdog firmware: heartbeat PC hilang, motor dihentikan
 }
 
 export interface TelemetrySample {
@@ -24,6 +25,11 @@ export interface TelemetrySample {
   currentAmp: number;
   ffPwm: number;
   flags: TelemetryFlags;
+  // Tiga estimator RPM mentah (hanya ada pada firmware v2.1+)
+  rpmFreq?: number;
+  rpmPeriod?: number;
+  rpmMt?: number;
+  seq?: number; // nomor urut frame 0..255 dari firmware
   kp: number;
   ki: number;
   kd: number;
@@ -117,4 +123,13 @@ export interface DeviceInfo {
   ppr: number | null;
   encMode?: string | null;
   timerMode?: string | null;
+  crc?: boolean; // firmware memverifikasi dan mengirim CRC-16
+  estimator?: number | null; // 0 = frekuensi, 1 = periode, 2 = M/T
+}
+
+export interface LinkStats {
+  frames: number;
+  lostFrames: number; // dari lompatan nomor urut
+  crcErrors: number; // baris diterima dengan CRC salah
+  naks: number; // perintah yang ditolak firmware karena CRC salah
 }

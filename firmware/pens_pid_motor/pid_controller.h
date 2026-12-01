@@ -50,6 +50,15 @@ public:
   }
   void setKd(float kd) { _kd = (kd < 0.0f) ? 0.0f : kd; }
 
+  // Batas keluaran dinamis (mis. saat pembatas arus menurunkan PWM maksimum),
+  // supaya anti-windup memakai batas aktuator yang sebenarnya.
+  void setOutputLimits(float outMin, float outMax) {
+    if (outMin < outMax) {
+      _outMin = outMin;
+      _outMax = outMax;
+    }
+  }
+
   float getKp() const { return _kp; }
   float getKi() const { return _ki; }
   float getKd() const { return _kd; }

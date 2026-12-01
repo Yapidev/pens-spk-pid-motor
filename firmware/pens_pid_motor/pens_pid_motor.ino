@@ -55,6 +55,14 @@ static const uint8_t FLAG_VCOMP_ENABLED  = (1 << 1);
 static const uint8_t FLAG_CURR_LIMITED   = (1 << 2);
 static const uint8_t FLAG_RAMP_ENABLED   = (1 << 3);
 static const uint8_t FLAG_HW_TIMER_ON    = (1 << 4);
+static const uint8_t FLAG_LINK_LOST      = (1 << 5);
+
+// Jumlah tepi encoder per satu siklus periode (1 siklus quadrature = 4 tepi di mode 4x)
+#if MOTOR_ENC_QUADRATURE && (MOTOR_ENC_DECODE_MODE == 4)
+static const uint8_t EDGES_PER_CYCLE = 4;
+#else
+static const uint8_t EDGES_PER_CYCLE = 1;
+#endif
 
 // --- Gray-Code Quadrature LUT 4x (index = (prevAB << 2) | currAB) ---
 static const int8_t QDEC_TABLE[16] = {
@@ -67,14 +75,20 @@ static const int8_t QDEC_TABLE[16] = {
 // --- Variabel Volatile Interrupt ---
 volatile long g_motorPulses = 0;
 volatile uint8_t g_prevEncAB = 0;
+volatile uint32_t g_lastEdgeUs = 0;      // waktu tepi encoder terakhir (metode M/T)
+volatile uint32_t g_cycleStartUs = 0;    // awal siklus encoder berjalan (metode periode)
+volatile uint32_t g_cyclePeriodUs = 0;   // lama siklus encoder terakhir yang selesai
+volatile uint8_t g_edgeInCycle = 0;
+volatile int8_t g_cycleDir = 0;
 volatile int16_t g_rotaryDelta = 0;
 volatile uint32_t g_lastRotaryUs = 0;
 
 #if USE_DUE_HW_TIMER
 volatile bool g_hwTickReady = false;
 volatile long g_hwLatchedPulses = 0;
+volatile uint32_t g_hwLatchedEdgeUs = 0;
 volatile uint32_t g_hwTickUs = 0;
-volatile uint32_t g_hwPrevTickUs = 0;
+uint32_t g_hwConsumedTickUs = 0;
 #endif
 
 // --- State Kontrol & Telemetri ---
@@ -89,6 +103,22 @@ float g_rampRateRpmPerSec = DEFAULT_RAMP_RATE; // 0 = Step instan
 
 float g_actualRpm = 0.0f;
 float g_filteredRpm = 0.0f;
+// Tiga estimator RPM dari pulsa yang sama (semua belum difilter)
+float g_rpmFreq = 0.0f;    // frekuensi: pulsa per jendela Ts
+float g_rpmPeriod = 0.0f;  // periode: waktu satu siklus encoder
+float g_rpmMt = 0.0f;      // M/T: pulsa dibagi waktu antar tepi sebenarnya
+uint8_t g_estimatorSel = 0; // 0 = frekuensi, 1 = periode, 2 = M/T (dipakai sebagai umpan balik)
+uint32_t g_prevWindowEdgeUs = 0;
+bool g_haveWindowEdge = false;
+
+// Integritas link serial & watchdog
+uint8_t g_txSeq = 0;
+uint16_t g_rxCrcErrors = 0;
+bool g_wdEnabled = true;
+bool g_wdArmed = false;     // aktif setelah heartbeat pertama dari PC
+bool g_linkLost = false;
+uint32_t g_lastHostMs = 0;
+
 float g_supplyVoltage = VOLTAGE_NOMINAL_24V;
 float g_motorCurrentAmp = 0.0f;
 float g_motorPpr = DEFAULT_MOTOR_PPR;
@@ -137,20 +167,38 @@ void isrMotorEncoder() {
   const int8_t delta = QDEC_TABLE[(g_prevEncAB << 2) | currAB];
   g_prevEncAB = currAB;
   #if MOTOR_ENC_INVERT_DIR
-    g_motorPulses -= delta;
+    const int8_t step = -delta;
   #else
-    g_motorPulses += delta;
+    const int8_t step = delta;
   #endif
 #elif MOTOR_ENC_QUADRATURE
   const bool bState = digitalRead(PIN_MOTOR_ENC_B);
   #if MOTOR_ENC_INVERT_DIR
-    g_motorPulses += bState ? 1 : -1;
+    const int8_t step = bState ? 1 : -1;
   #else
-    g_motorPulses += bState ? -1 : 1;
+    const int8_t step = bState ? -1 : 1;
   #endif
 #else
-  g_motorPulses++;
+  const int8_t step = 1;
 #endif
+  if (step == 0) return;
+  g_motorPulses += step;
+
+  // Cap waktu tepi untuk estimator periode dan M/T
+  const uint32_t nowUs = micros();
+  const bool wasStopped = (nowUs - g_lastEdgeUs) > 250000UL;
+  g_lastEdgeUs = nowUs;
+  if (step != g_cycleDir || wasStopped) {
+    // arah berbalik atau baru bergerak lagi setelah diam: siklus berjalan tidak sah
+    g_cycleDir = step;
+    g_edgeInCycle = 0;
+    g_cycleStartUs = nowUs;
+    g_cyclePeriodUs = 0;
+  } else if (++g_edgeInCycle >= EDGES_PER_CYCLE) {
+    g_edgeInCycle = 0;
+    g_cyclePeriodUs = nowUs - g_cycleStartUs;
+    g_cycleStartUs = nowUs;
+  }
 }
 
 void isrRotaryEncoder() {
@@ -196,12 +244,16 @@ void setupDueHardwareTimer20Hz() {
 
 void TC3_Handler() {
   TC_GetStatus(TC1, 0);
-  const uint32_t nowUs = micros();
-  g_hwLatchedPulses = g_motorPulses;
+  // Interrupt encoder berprioritas lebih tinggi dari TC3, jadi pengambilan
+  // hitungan harus atomik agar tidak ada pulsa yang hilang di antara baca dan nol.
+  // Hitungan dijumlahkan supaya tick yang terlewat oleh loop() tidak membuang pulsa.
+  noInterrupts();
+  g_hwLatchedPulses += g_motorPulses;
   g_motorPulses = 0;
-  g_hwPrevTickUs = g_hwTickUs;
-  g_hwTickUs = nowUs;
+  g_hwLatchedEdgeUs = g_lastEdgeUs;
+  g_hwTickUs = micros();
   g_hwTickReady = true;
+  interrupts();
 }
 #endif
 
@@ -278,6 +330,7 @@ void stopMotorImmediate(bool isEstop) {
 }
 
 void startMotor() {
+  g_linkLost = false;
   g_estopLatched = false;
   g_stallFault = false;
   g_stallTimerMs = 0;
@@ -339,6 +392,7 @@ uint8_t getTelemetryFlags() {
   if (g_vcompEnabled) flags |= FLAG_VCOMP_ENABLED;
   if (g_currentLimited) flags |= FLAG_CURR_LIMITED;
   if (g_rampRateRpmPerSec > 0.0f) flags |= FLAG_RAMP_ENABLED;
+  if (g_linkLost) flags |= FLAG_LINK_LOST;
 #if USE_DUE_HW_TIMER
   flags |= FLAG_HW_TIMER_ON;
 #endif
@@ -351,10 +405,33 @@ uint8_t getRunStateCode() {
   return g_running ? 1 : 0;
 }
 
+// CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF). Uji: "123456789" -> 0x29B1
+uint16_t crc16Ccitt(const char* data, size_t len) {
+  uint16_t crc = 0xFFFF;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= (uint16_t)((uint8_t)data[i]) << 8;
+    for (uint8_t b = 0; b < 8; b++) {
+      crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+    }
+  }
+  return crc;
+}
+
+// Setiap baris keluar diberi akhiran *XXXX (CRC-16 heksadesimal dari isi baris)
+void sendFramed(const char* body) {
+  char tail[8];
+  snprintf(tail, sizeof(tail), "*%04X", (unsigned int)crc16Ccitt(body, strlen(body)));
+  Serial.print(body);
+  Serial.println(tail);
+}
+
 void sendTelemetryFrame(uint32_t nowMs) {
-  // Format (15 kolom, backward-compatible dengan parser 12/13 kolom):
-  // T,<ms>,<sp>,<rpm>,<error>,<pwm>,<volt>,<kp>,<ki>,<kd>,<mode>,<run>,<cur>,<u_ff>,<flags>
+  // Format 19 kolom + CRC (parser lama 12-15 kolom tetap bisa membaca kolom awal):
+  // T,<ms>,<sp>,<rpm>,<error>,<pwm>,<volt>,<kp>,<ki>,<kd>,<mode>,<run>,<cur>,<u_ff>,<flags>,
+  //   <rpm_frekuensi>,<rpm_periode>,<rpm_mt>,<seq>*<CRC16>
   char spS[10], rpmS[10], errS[10], voltS[8], kpS[10], kiS[10], kdS[10], curS[8], ffS[8];
+  char rfS[10], rpS[10], rmS[10];
+  char buf[176];
 
   const float activeSp = (g_rampRateRpmPerSec > 0.0f) ? g_rampedSetpointRpm : g_targetSetpointRpm;
   const float errorVal = (g_mode == MODE_CLOSED_PID) ? (activeSp - g_filteredRpm) : 0.0f;
@@ -368,57 +445,44 @@ void sendTelemetryFrame(uint32_t nowMs) {
   dtostrf(pid.getKd(), 1, 3, kdS);
   dtostrf(g_motorCurrentAmp, 1, 2, curS);
   dtostrf(g_lastFfPwm, 1, 1, ffS);
+  dtostrf(g_rpmFreq, 1, 2, rfS);
+  dtostrf(g_rpmPeriod, 1, 2, rpS);
+  dtostrf(g_rpmMt, 1, 2, rmS);
 
-  Serial.print(F("T,"));
-  Serial.print(nowMs - g_sessionStartMs);
-  Serial.print(',');
-  Serial.print(spS);
-  Serial.print(',');
-  Serial.print(rpmS);
-  Serial.print(',');
-  Serial.print(errS);
-  Serial.print(',');
-  Serial.print(g_currentPwm);
-  Serial.print(',');
-  Serial.print(voltS);
-  Serial.print(',');
-  Serial.print(kpS);
-  Serial.print(',');
-  Serial.print(kiS);
-  Serial.print(',');
-  Serial.print(kdS);
-  Serial.print(',');
-  Serial.print((uint8_t)g_mode);
-  Serial.print(',');
-  Serial.print(getRunStateCode());
-  Serial.print(',');
-  Serial.print(curS);
-  Serial.print(',');
-  Serial.print(ffS);
-  Serial.print(',');
-  Serial.println(getTelemetryFlags());
+  snprintf(buf, sizeof(buf), "T,%lu,%s,%s,%s,%d,%s,%s,%s,%s,%u,%u,%s,%s,%u,%s,%s,%s,%u",
+           (unsigned long)(nowMs - g_sessionStartMs), spS, rpmS, errS, (int)g_currentPwm, voltS,
+           kpS, kiS, kdS, (unsigned int)g_mode, (unsigned int)getRunStateCode(), curS, ffS,
+           (unsigned int)getTelemetryFlags(), rfS, rpS, rmS, (unsigned int)g_txSeq);
+  g_txSeq++;
+  sendFramed(buf);
 }
 
-void sendAck(const __FlashStringHelper* key, const char* val) {
-  Serial.print(F("ACK,"));
-  Serial.print(key);
-  Serial.print(',');
-  Serial.println(val);
+void sendAck(const char* key, const char* val) {
+  char buf[64];
+  snprintf(buf, sizeof(buf), "ACK,%s,%s", key, val);
+  sendFramed(buf);
+}
+
+// ACK berisi nilai yang benar-benar diterapkan (setelah dibatasi), bukan teks kiriman
+void sendAckValue(const char* key, float value, uint8_t decimals) {
+  char num[14];
+  dtostrf(value, 1, decimals, num);
+  sendAck(key, num);
 }
 
 void sendInfoBanner() {
   char pprS[10];
+  char buf[96];
   dtostrf(g_motorPpr, 1, 1, pprS);
-  Serial.print(F("INFO,PENS-SPK-PID,v2.0,PPR="));
-  Serial.print(pprS);
-  Serial.print(F(",ENC="));
-  Serial.print((int)MOTOR_ENC_DECODE_MODE);
-  Serial.print(F("X,TIMER="));
 #if USE_DUE_HW_TIMER
-  Serial.println(F("TC3"));
+  const char* timerName = "TC3";
 #else
-  Serial.println(F("MILLIS"));
+  const char* timerName = "MILLIS";
 #endif
+  snprintf(buf, sizeof(buf), "INFO,PENS-SPK-PID,v2.1,PPR=%s,ENC=%dX,TIMER=%s,CRC=1,EST=%u,WD=%u",
+           pprS, (int)MOTOR_ENC_DECODE_MODE, timerName, (unsigned int)g_estimatorSel,
+           (unsigned int)(g_wdEnabled ? 1 : 0));
+  sendFramed(buf);
 }
 
 void processSerialCommand(char* line) {
@@ -428,9 +492,25 @@ void processSerialCommand(char* line) {
   }
   if (len == 0) return;
 
+  // Baris berakhiran *XXXX diverifikasi CRC-nya; baris tanpa akhiran tetap diterima
+  // supaya perintah manual dari Serial Monitor masih bisa dipakai.
+  char* star = strrchr(line, '*');
+  if (star != nullptr) {
+    *star = '\0';
+    const uint16_t expected = (uint16_t)strtoul(star + 1, nullptr, 16);
+    if (strlen(star + 1) != 4 || crc16Ccitt(line, strlen(line)) != expected) {
+      g_rxCrcErrors++;
+      sendAckValue("NAK", (float)g_rxCrcErrors, 0);
+      return;
+    }
+  }
+  g_lastHostMs = millis();
+
   char* colon = strchr(line, ':');
   if (colon == nullptr) {
-    if (strcmp(line, "PING") == 0) {
+    if (strcmp(line, "HB") == 0) {
+      g_wdArmed = true;  // watchdog mulai mengawasi setelah PC terbukti ada
+    } else if (strcmp(line, "PING") == 0) {
       sendInfoBanner();
     }
     return;
@@ -445,16 +525,16 @@ void processSerialCommand(char* line) {
     if (g_rampRateRpmPerSec <= 0.0f) {
       g_rampedSetpointRpm = g_targetSetpointRpm;
     }
-    sendAck(F("SP"), val);
+    sendAckValue("SP", g_targetSetpointRpm, 1);
   } else if (strcmp(key, "KP") == 0) {
     pid.setKp((float)atof(val));
-    sendAck(F("KP"), val);
+    sendAckValue("KP", pid.getKp(), 3);
   } else if (strcmp(key, "KI") == 0) {
     pid.setKi((float)atof(val));
-    sendAck(F("KI"), val);
+    sendAckValue("KI", pid.getKi(), 3);
   } else if (strcmp(key, "KD") == 0) {
     pid.setKd((float)atof(val));
-    sendAck(F("KD"), val);
+    sendAckValue("KD", pid.getKd(), 3);
   } else if (strcmp(key, "PID") == 0) {
     char* c1 = strchr(val, ',');
     if (c1 != nullptr) {
@@ -466,7 +546,7 @@ void processSerialCommand(char* line) {
         const float ki = (float)atof(c1 + 1);
         const float kd = (float)atof(c2 + 1);
         pid.setTunings(kp, ki, kd);
-        sendAck(F("PID"), "OK");
+        sendAck("PID", "OK");
       }
     }
   } else if (strcmp(key, "FF") == 0) {
@@ -486,26 +566,26 @@ void processSerialCommand(char* line) {
     } else {
       g_ffEnabled = (atoi(val) != 0);
     }
-    sendAck(F("FF"), g_ffEnabled ? "ON" : "OFF");
+    sendAck("FF", g_ffEnabled ? "ON" : "OFF");
   } else if (strcmp(key, "VCOMP") == 0) {
     g_vcompEnabled = (atoi(val) != 0);
-    sendAck(F("VCOMP"), g_vcompEnabled ? "ON" : "OFF");
+    sendAck("VCOMP", g_vcompEnabled ? "ON" : "OFF");
   } else if (strcmp(key, "ILIM") == 0) {
     g_currentLimitAmp = constrain((float)atof(val), 0.0f, 5.0f);
     if (g_currentLimitAmp <= 0.05f) {
       g_pwmCurrentCap = 255.0f;
       g_currentLimited = false;
     }
-    sendAck(F("ILIM"), val);
+    sendAckValue("ILIM", g_currentLimitAmp, 2);
   } else if (strcmp(key, "RAMP") == 0) {
     g_rampRateRpmPerSec = constrain((float)atof(val), 0.0f, 3000.0f);
     if (g_rampRateRpmPerSec <= 0.0f) {
       g_rampedSetpointRpm = g_targetSetpointRpm;
     }
-    sendAck(F("RAMP"), val);
+    sendAckValue("RAMP", g_rampRateRpmPerSec, 0);
   } else if (strcmp(key, "PWM") == 0) {
     g_manualPwm = constrain((int16_t)atoi(val), (int16_t)PWM_MIN, (int16_t)PWM_MAX);
-    sendAck(F("PWM"), val);
+    sendAckValue("PWM", (float)g_manualPwm, 0);
   } else if (strcmp(key, "MODE") == 0) {
     const int modeVal = atoi(val);
     const ControlMode newMode = (modeVal == 0) ? MODE_OPEN_LOOP : MODE_CLOSED_PID;
@@ -523,30 +603,40 @@ void processSerialCommand(char* line) {
         g_manualPwm = g_currentPwm;
       }
     }
-    sendAck(F("MODE"), (g_mode == MODE_CLOSED_PID) ? "PID" : "OPEN");
+    sendAck("MODE", (g_mode == MODE_CLOSED_PID) ? "PID" : "OPEN");
   } else if (strcmp(key, "PPR") == 0) {
     const float newPpr = (float)atof(val);
     if (newPpr >= 1.0f && newPpr <= 20000.0f) {
       g_motorPpr = newPpr;
-      sendAck(F("PPR"), val);
+      sendAckValue("PPR", g_motorPpr, 1);
     }
+  } else if (strcmp(key, "EST") == 0) {
+    // Pilih estimator RPM untuk umpan balik: 0 = frekuensi, 1 = periode, 2 = M/T
+    const int sel = atoi(val);
+    if (sel >= 0 && sel <= 2) {
+      g_estimatorSel = (uint8_t)sel;
+    }
+    sendAckValue("EST", (float)g_estimatorSel, 0);
+  } else if (strcmp(key, "WD") == 0) {
+    g_wdEnabled = (atoi(val) != 0);
+    sendAck("WD", g_wdEnabled ? "ON" : "OFF");
   } else if (strcmp(key, "CMD") == 0) {
     if (strcmp(val, "START") == 0) {
       startMotor();
-      sendAck(F("CMD"), "START");
+      sendAck("CMD", "START");
     } else if (strcmp(val, "STOP") == 0) {
       stopMotorImmediate(false);
-      sendAck(F("CMD"), "STOP");
+      sendAck("CMD", "STOP");
     } else if (strcmp(val, "ESTOP") == 0) {
       stopMotorImmediate(true);
-      sendAck(F("CMD"), "ESTOP");
+      sendAck("CMD", "ESTOP");
     } else if (strcmp(val, "CLEARFAULT") == 0) {
       g_stallFault = false;
       g_estopLatched = false;
       g_stallTimerMs = 0;
       g_pwmCurrentCap = 255.0f;
       g_currentLimited = false;
-      sendAck(F("CMD"), "CLEARFAULT");
+      sendAck("CMD", "CLEARFAULT");
     } else if (strcmp(val, "RESET") == 0) {
       stopMotorImmediate(false);
       g_estopLatched = false;
@@ -559,9 +649,10 @@ void processSerialCommand(char* line) {
       interrupts();
       g_actualRpm = 0.0f;
       g_filteredRpm = 0.0f;
+      g_haveWindowEdge = false;
       g_rampedSetpointRpm = g_targetSetpointRpm;
       g_sessionStartMs = millis();
-      sendAck(F("CMD"), "RESET");
+      sendAck("CMD", "RESET");
     } else if (strcmp(val, "SYNC") == 0) {
       sendInfoBanner();
       sendTelemetryFrame(millis());
@@ -667,7 +758,7 @@ void pollLocalInputs(uint32_t nowMs) {
     if ((nowMs - g_rotBtnPressStartMs) >= ROT_BTN_LONGPRESS_MS) {
       g_rotBtnLongHandled = true;
       stopMotorImmediate(true);
-      sendAck(F("LOCAL"), "ESTOP");
+      sendAck("LOCAL", "ESTOP");
     }
   } else if (!btnDown && g_rotBtnPressed) {
     if (!g_rotBtnLongHandled && (nowMs - g_rotBtnPressStartMs) >= ROT_BTN_DEBOUNCE_MS) {
@@ -721,6 +812,8 @@ void renderLcd() {
       badge = "!!";
     } else if (g_stallFault) {
       badge = "FL";
+    } else if (g_linkLost) {
+      badge = "LK";
     } else if (g_running) {
       badge = (g_mode == MODE_CLOSED_PID) ? "CL" : "OL";
     }
@@ -773,9 +866,53 @@ void renderLcd() {
 // STEP KONTROL REAL-TIME (Dipanggil setiap 50 ms oleh TC3 / millis)
 // ============================================================================
 
-void runControlStep(uint32_t nowMs, float dtSec, long pulses) {
-  // 1. Hitung RPM aktual bertanda (+ CW / - CCW) & filter EMA
-  const float rawRpm = ((float)pulses / g_motorPpr) * (60.0f / dtSec);
+void runControlStep(uint32_t nowMs, float dtSec, long pulses, uint32_t edgeUs) {
+  // 1. Tiga estimator RPM bertanda (+ CW / - CCW) dari pulsa yang sama
+  // a) Frekuensi: RPM = (N / PPR) * 60 / Ts. Resolusi 60 / (PPR * Ts) RPM, kasar di RPM rendah.
+  g_rpmFreq = ((float)pulses / g_motorPpr) * (60.0f / dtSec);
+
+  // b) M/T: N pulsa dibagi waktu antara tepi terakhir jendela ini dan jendela sebelumnya,
+  //    sehingga jendela ukur selalu memuat pulsa utuh (tanpa galat +-1 hitungan).
+  if (pulses != 0 && g_haveWindowEdge) {
+    const uint32_t spanUs = edgeUs - g_prevWindowEdgeUs;
+    g_rpmMt = (spanUs > 0) ? ((float)pulses * 60.0e6f) / (g_motorPpr * (float)spanUs) : g_rpmFreq;
+  } else if (pulses != 0) {
+    g_rpmMt = g_rpmFreq;
+  } else {
+    // Tidak ada tepi di jendela ini: tahan nilai terakhir, dibatasi oleh kecepatan
+    // tertinggi yang masih mungkin (1 hitungan sejak tepi terakhir). Diam > 250 ms = 0.
+    const uint32_t ageUs = micros() - g_prevWindowEdgeUs;
+    if (!g_haveWindowEdge || ageUs > 250000UL) {
+      g_rpmMt = 0.0f;
+    } else {
+      const float bound = 60.0e6f / (g_motorPpr * (float)ageUs);
+      g_rpmMt = constrain(g_rpmMt, -bound, bound);
+    }
+  }
+  if (pulses != 0) {
+    g_prevWindowEdgeUs = edgeUs;
+    g_haveWindowEdge = true;
+  }
+
+  // c) Periode: RPM = 60 / (T_siklus * PPR / tepi_per_siklus). Halus di RPM rendah.
+  noInterrupts();
+  const uint32_t cyclePeriodUs = g_cyclePeriodUs;
+  const uint32_t cycleStartUs = g_cycleStartUs;
+  const int8_t cycleDir = g_cycleDir;
+  const uint32_t lastEdgeUs = g_lastEdgeUs;
+  interrupts();
+  const uint32_t nowUs = micros();
+  const uint32_t cycleAgeUs = nowUs - cycleStartUs;
+  if (cyclePeriodUs == 0 || (nowUs - lastEdgeUs) > 250000UL) {
+    g_rpmPeriod = 0.0f;  // tidak ada tepi encoder selama 250 ms: dianggap diam
+  } else {
+    // jika siklus berjalan sudah lebih lama dari siklus terakhir, motor sedang melambat
+    const uint32_t effUs = (cycleAgeUs > cyclePeriodUs) ? cycleAgeUs : cyclePeriodUs;
+    g_rpmPeriod = (float)cycleDir * (60.0e6f * (float)EDGES_PER_CYCLE) / (g_motorPpr * (float)effUs);
+  }
+
+  const float rawRpm =
+      (g_estimatorSel == 1) ? g_rpmPeriod : ((g_estimatorSel == 2) ? g_rpmMt : g_rpmFreq);
   g_actualRpm = rawRpm;
   g_filteredRpm = (RPM_EMA_ALPHA * g_actualRpm) + ((1.0f - RPM_EMA_ALPHA) * g_filteredRpm);
   if (fabsf(g_filteredRpm) < 0.35f && pulses == 0) {
@@ -809,6 +946,10 @@ void runControlStep(uint32_t nowMs, float dtSec, long pulses) {
     const float uFf = computeFeedforwardPwm(g_rampedSetpointRpm);
     const float vScale = computeVoltageScale();
     g_lastFfPwm = uFf;
+    // Saat pembatas arus aktif, batas PWM efektif lebih kecil dari 255. PID harus tahu
+    // batas itu agar integral tidak terus menumpuk (windup) selama arus dibatasi.
+    const float outLimit = (g_currentLimitAmp > 0.05f) ? g_pwmCurrentCap : (float)PWM_MAX;
+    pid.setOutputLimits(-outLimit, outLimit);
     const float uPwm = pid.compute(g_rampedSetpointRpm, g_filteredRpm, dtSec, uFf, vScale);
     desiredPwm = (int16_t)lroundf(uPwm);
   } else {
@@ -850,7 +991,7 @@ void runControlStep(uint32_t nowMs, float dtSec, long pulses) {
         g_stallFault = true;
         desiredPwm = 0;
         stopMotorImmediate(false);
-        sendAck(F("FAULT"), "STALL");
+        sendAck("FAULT", "STALL");
       }
     } else {
       g_stallTimerMs = 0;
@@ -924,7 +1065,7 @@ void setup() {
 
 #if USE_DUE_HW_TIMER
   g_hwTickUs = micros();
-  g_hwPrevTickUs = g_hwTickUs;
+  g_hwConsumedTickUs = g_hwTickUs;
   setupDueHardwareTimer20Hz();
 #endif
 
@@ -938,27 +1079,39 @@ void loop() {
   // 1. Proses perintah masuk dari Dashboard (non-blocking)
   pollSerialInput();
 
+  // 1b. Watchdog link: PC yang sudah pernah mengirim heartbeat lalu diam > LINK_TIMEOUT_MS
+  //     dianggap terputus, motor dihentikan. Tidak aktif saat modul dipakai tanpa PC.
+  if (g_wdEnabled && g_wdArmed && (millis() - g_lastHostMs) > LINK_TIMEOUT_MS) {
+    g_wdArmed = false;
+    if (g_running) {
+      stopMotorImmediate(false);
+      g_linkLost = true;
+      sendAck("FAULT", "LINK");
+    }
+  }
+
   // 2. Proses input lokal (Rotary Encoder + Keypad Shield)
   pollLocalInputs(nowMs);
 
   // 3. Loop Kontrol PID & Akuisisi RPM Deterministik (Ts = 50 ms / 20 Hz)
 #if USE_DUE_HW_TIMER
   if (g_hwTickReady) {
-    long pulses = 0;
-    uint32_t dtUs = PID_SAMPLE_TIME_MS * 1000UL;
     noInterrupts();
     g_hwTickReady = false;
-    pulses = g_hwLatchedPulses;
-    if (g_hwTickUs > g_hwPrevTickUs) {
-      dtUs = g_hwTickUs - g_hwPrevTickUs;
-    }
+    const long pulses = g_hwLatchedPulses;
+    g_hwLatchedPulses = 0;
+    const uint32_t edgeUs = g_hwLatchedEdgeUs;
+    const uint32_t tickUs = g_hwTickUs;
     interrupts();
+    // dt = selang antar tick yang benar-benar diproses (aman terhadap wrap micros())
+    const uint32_t dtUs = tickUs - g_hwConsumedTickUs;
+    g_hwConsumedTickUs = tickUs;
 
     float dtSec = (float)dtUs / 1000000.0f;
     if (dtSec < 0.005f || dtSec > 0.25f) {
       dtSec = (float)PID_SAMPLE_TIME_MS / 1000.0f;
     }
-    runControlStep(nowMs, dtSec, pulses);
+    runControlStep(nowMs, dtSec, pulses, edgeUs);
   }
 #else
   if ((nowMs - g_lastPidMs) >= PID_SAMPLE_TIME_MS) {
@@ -970,9 +1123,10 @@ void loop() {
     noInterrupts();
     pulses = g_motorPulses;
     g_motorPulses = 0;
+    const uint32_t edgeUs = g_lastEdgeUs;
     interrupts();
 
-    runControlStep(nowMs, dtSec, pulses);
+    runControlStep(nowMs, dtSec, pulses, edgeUs);
   }
 #endif
 

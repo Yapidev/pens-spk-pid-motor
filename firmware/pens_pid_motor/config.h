@@ -120,8 +120,10 @@
 #define KEY_DEBOUNCE_MS        160UL
 // Set 1 jika motor memiliki encoder 2-channel (A & B), set 0 jika 1-channel
 #define MOTOR_ENC_QUADRATURE   1
-// Set 1 untuk membalik polaritas pembacaan RPM jika kabel Ch A/B terbalik
-#define MOTOR_ENC_INVERT_DIR   0
+// Set 1 untuk membalik polaritas pembacaan RPM agar PWM > 0 (RPWM Pin 2) menghasilkan +RPM.
+// Pada Modul Praktikum PENS (DUE Pin 50/52 + IBT-2 D2/D3), nilai 1 mencegah positive feedback runaway.
+// Dapat juga dibalik live via Serial tanpa upload ulang: ENCINV:<0|1>
+#define MOTOR_ENC_INVERT_DIR   1
 // Pulses Per Revolution (PPR) pada poros OUTPUT gearbox sesuai MOTOR_ENC_DECODE_MODE.
 // Catatan: jika memakai mode 4x (sama seperti Encoder.h), masukkan total count 1 putaran penuh.
 // Dapat diubah live via Serial/Dashboard tanpa upload ulang: PPR:<nilai>

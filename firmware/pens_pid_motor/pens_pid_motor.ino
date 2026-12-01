@@ -80,6 +80,7 @@ volatile uint32_t g_cycleStartUs = 0;    // awal siklus encoder berjalan (metode
 volatile uint32_t g_cyclePeriodUs = 0;   // lama siklus encoder terakhir yang selesai
 volatile uint8_t g_edgeInCycle = 0;
 volatile int8_t g_cycleDir = 0;
+volatile bool g_encInvertDir = (MOTOR_ENC_INVERT_DIR != 0);
 volatile int16_t g_rotaryDelta = 0;
 volatile uint32_t g_lastRotaryUs = 0;
 
@@ -121,6 +122,7 @@ uint32_t g_lastHostMs = 0;
 
 float g_supplyVoltage = VOLTAGE_NOMINAL_24V;
 float g_motorCurrentAmp = 0.0f;
+float g_acsOffsetMv = ACS712_OFFSET_MV;
 float g_motorPpr = DEFAULT_MOTOR_PPR;
 int16_t g_manualPwm = 120;
 int16_t g_currentPwm = 0;
@@ -166,18 +168,10 @@ void isrMotorEncoder() {
       (digitalRead(PIN_MOTOR_ENC_B) ? 1 : 0);
   const int8_t delta = QDEC_TABLE[(g_prevEncAB << 2) | currAB];
   g_prevEncAB = currAB;
-  #if MOTOR_ENC_INVERT_DIR
-    const int8_t step = -delta;
-  #else
-    const int8_t step = delta;
-  #endif
+  const int8_t step = g_encInvertDir ? -delta : delta;
 #elif MOTOR_ENC_QUADRATURE
   const bool bState = digitalRead(PIN_MOTOR_ENC_B);
-  #if MOTOR_ENC_INVERT_DIR
-    const int8_t step = bState ? 1 : -1;
-  #else
-    const int8_t step = bState ? -1 : 1;
-  #endif
+  const int8_t step = g_encInvertDir ? (bState ? 1 : -1) : (bState ? -1 : 1);
 #else
   const int8_t step = 1;
 #endif
@@ -370,7 +364,7 @@ void updateMotorCurrent() {
 #if defined(PIN_CURRENT_ADC)
   const int rawAdc = analogRead(PIN_CURRENT_ADC);
   const float iReadMv = ((float)rawAdc * (ADC_VREF * 1000.0f)) / 1024.0f;
-  float measuredAmp = (iReadMv - ACS712_OFFSET_MV) / ACS712_MV_PER_AMP;
+  float measuredAmp = (iReadMv - g_acsOffsetMv) / ACS712_MV_PER_AMP;
   if (measuredAmp < 0.0f) measuredAmp = -measuredAmp;
   if (g_currentPwm == 0 && measuredAmp < 0.04f) {
     measuredAmp = 0.0f;
@@ -620,6 +614,10 @@ void processSerialCommand(char* line) {
   } else if (strcmp(key, "WD") == 0) {
     g_wdEnabled = (atoi(val) != 0);
     sendAck("WD", g_wdEnabled ? "ON" : "OFF");
+  } else if (strcmp(key, "ENCINV") == 0) {
+    g_encInvertDir = (atoi(val) != 0);
+    pid.reset(g_filteredRpm);
+    sendAck("ENCINV", g_encInvertDir ? "1" : "0");
   } else if (strcmp(key, "CMD") == 0) {
     if (strcmp(val, "START") == 0) {
       startMotor();
@@ -1052,12 +1050,23 @@ void setup() {
   lcd.setCursor(0, 1);
   lcd.print(F("2-DOF + TC3 20Hz"));
 
-  // Pre-sample tegangan supply & arus motor agar stabil saat boot
-  for (uint8_t i = 0; i < 8; i++) {
+  // Auto-kalibrasi zero-offset ACS712 & pre-sample tegangan saat motor diam (PWM = 0)
+  float acsMvSum = 0.0f;
+  for (uint8_t i = 0; i < 16; i++) {
     updateSupplyVoltage();
-    updateMotorCurrent();
-    delay(15);
+#if defined(PIN_CURRENT_ADC)
+    acsMvSum += ((float)analogRead(PIN_CURRENT_ADC) * (ADC_VREF * 1000.0f)) / 1024.0f;
+#endif
+    delay(8);
   }
+#if defined(PIN_CURRENT_ADC)
+  const float measuredZeroMv = acsMvSum / 16.0f;
+  // Terima hasil auto-zero jika wajar (sekitar 0.8V - 2.9V), selain itu fallback ke default
+  if (measuredZeroMv >= 800.0f && measuredZeroMv <= 2900.0f) {
+    g_acsOffsetMv = measuredZeroMv;
+  }
+#endif
+  g_motorCurrentAmp = 0.0f;
 
   g_sessionStartMs = millis();
   g_lastPidMs = g_sessionStartMs;

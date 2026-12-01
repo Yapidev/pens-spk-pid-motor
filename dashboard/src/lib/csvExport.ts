@@ -1,8 +1,9 @@
 import type { StepMetrics, TelemetrySample } from "@/types/telemetry";
 
 /**
- * Ekspor rekaman data telemetri pengujian ke format .csv standar
- * siap diimpor ke Excel, MATLAB, Google Sheets, atau Python Pandas untuk Laporan Praktikum.
+ * Ekspor rekaman data telemetri pengujian ke format .csv ramah Microsoft Excel
+ * (menggunakan directive `sep=,` + CRLF agar otomatis terpisah ke kolom A, B, C...
+ * baik di Windows regional Indonesia (id-ID) maupun internasional (en-US)).
  */
 export function exportTelemetryCsv(
   samples: TelemetrySample[],
@@ -10,31 +11,37 @@ export function exportTelemetryCsv(
 ): void {
   if (samples.length === 0) return;
 
+  const hasEstimators = samples.some(
+    (s) =>
+      s.rpmFreq !== undefined ||
+      s.rpmPeriod !== undefined ||
+      s.rpmMt !== undefined
+  );
+
   const headers = [
-    "timestamp_ms",
-    "elapsed_s",
-    "setpoint_rpm",
-    "actual_rpm",
-    "rpm_frekuensi",
-    "rpm_periode",
-    "rpm_mt",
-    "error_rpm",
-    "pwm_signed",
-    "u_ff_pwm",
-    "voltage_v",
-    "current_a",
-    "kp",
-    "ki",
-    "kd",
-    "mode",
-    "run_state",
-    "ff_enabled",
-    "vcomp_enabled",
-    "current_limited",
+    "Waktu (ms)",
+    "Detik (s)",
+    "Setpoint (RPM)",
+    "Aktual (RPM)",
+    ...(hasEstimators ? ["RPM Frekuensi", "RPM Periode", "RPM M/T"] : []),
+    "Error (RPM)",
+    "PWM",
+    "FF PWM",
+    "Tegangan (V)",
+    "Arus (A)",
+    "Kp",
+    "Ki",
+    "Kd",
+    "Mode",
+    "Status",
+    "2-DOF FF",
+    "V-Comp",
+    "I-Limit",
   ];
 
-  const lines: string[] = [];
-  lines.push(headers.join(","));
+  // Baris pertama `sep=,` (tanpa BOM) dibaca otomatis oleh Microsoft Excel
+  // agar kolom langsung terpisah rapi tanpa menumpuk di Kolom A pada regional id-ID.
+  const lines: string[] = ["sep=,", headers.join(",")];
 
   for (const s of samples) {
     const runLabel =
@@ -45,30 +52,35 @@ export function exportTelemetryCsv(
           : s.runState === 3
             ? "STALL"
             : "STOP";
-    lines.push(
-      [
-        s.timestampMs,
-        s.elapsedSec.toFixed(3),
-        s.setpoint.toFixed(2),
-        s.rpm.toFixed(2),
+    const row: Array<string | number> = [
+      s.timestampMs,
+      s.elapsedSec.toFixed(3),
+      s.setpoint.toFixed(2),
+      s.rpm.toFixed(2),
+    ];
+    if (hasEstimators) {
+      row.push(
         s.rpmFreq?.toFixed(2) ?? "",
         s.rpmPeriod?.toFixed(2) ?? "",
-        s.rpmMt?.toFixed(2) ?? "",
-        s.error.toFixed(2),
-        s.pwm,
-        s.ffPwm.toFixed(1),
-        s.voltage.toFixed(2),
-        s.currentAmp.toFixed(2),
-        s.kp.toFixed(3),
-        s.ki.toFixed(3),
-        s.kd.toFixed(3),
-        s.mode === 1 ? "PID" : "OPEN_LOOP",
-        runLabel,
-        s.flags.ffEnabled ? 1 : 0,
-        s.flags.vcompEnabled ? 1 : 0,
-        s.flags.currentLimited ? 1 : 0,
-      ].join(",")
+        s.rpmMt?.toFixed(2) ?? ""
+      );
+    }
+    row.push(
+      s.error.toFixed(2),
+      s.pwm,
+      s.ffPwm.toFixed(1),
+      s.voltage.toFixed(2),
+      s.currentAmp.toFixed(2),
+      s.kp.toFixed(3),
+      s.ki.toFixed(3),
+      s.kd.toFixed(3),
+      s.mode === 1 ? "PID" : "OPEN_LOOP",
+      runLabel,
+      s.flags.ffEnabled ? "ON" : "OFF",
+      s.flags.vcompEnabled ? "ON" : "OFF",
+      s.flags.currentLimited ? "YA" : "TIDAK"
     );
+    lines.push(row.join(","));
   }
 
   const now = new Date();
@@ -87,7 +99,9 @@ export function exportTelemetryCsv(
       ? `_SP${Math.round(metrics.targetSetpoint)}`
       : "";
 
-  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const blob = new Blob([lines.join("\r\n") + "\r\n"], {
+    type: "text/csv;charset=utf-8;",
+  });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

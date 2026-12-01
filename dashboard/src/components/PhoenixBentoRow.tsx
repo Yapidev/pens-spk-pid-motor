@@ -171,7 +171,7 @@ export const PhoenixBentoRow = React.memo(function PhoenixBentoRow({
       data-tour="bento-details"
       className="grid shrink-0 grid-cols-1 gap-3 md:grid-cols-3"
     >
-      {/* CARD 1: Respon Step (Clean 2x3 Metric Grid — numbers lead, zero decorative icons) */}
+      {/* CARD 1: Respon Step (Clean 2x3 Metric Grid) */}
       <section
         aria-label="Detail sistem dan metrik respon step"
         className="phoenix-card flex flex-col justify-between rounded-xl p-4"
@@ -214,14 +214,14 @@ export const PhoenixBentoRow = React.memo(function PhoenixBentoRow({
             2-DOF & Proteksi
           </h2>
           <span className="font-mono text-[0.6875rem] tabular-nums text-muted-foreground">
-            Batas {advancedConfig.currentLimitAmp.toFixed(1)} A
+            Max {advancedConfig.currentLimitAmp.toFixed(1)} A
           </span>
         </div>
 
         <div className="space-y-3">
           <MatteToggle
             label="Feedforward 2-DOF"
-            sublabel={`Kff ${advancedConfig.kff.toFixed(2)} / DZ ${advancedConfig.deadzonePwm}`}
+            sublabel="Respon cepat tanpa overshoot"
             checked={advancedConfig.ffEnabled}
             disabled={isDisabled}
             onToggle={() =>
@@ -230,7 +230,7 @@ export const PhoenixBentoRow = React.memo(function PhoenixBentoRow({
           />
           <MatteToggle
             label="Voltage Comp"
-            sublabel="Kompensasi sag suplai A10"
+            sublabel="Kompensasi drop suplai 24V"
             checked={advancedConfig.vcompEnabled}
             disabled={isDisabled}
             onToggle={() =>

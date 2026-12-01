@@ -151,7 +151,6 @@ export const TopBar = React.memo(function TopBar({
     {
       id: "serial",
       label: "Serial",
-      meta: serialLogCount > 0 ? String(serialLogCount) : undefined,
     },
   ];
 
@@ -252,7 +251,7 @@ export const TopBar = React.memo(function TopBar({
                 {active ? (
                   <span
                     aria-hidden="true"
-                    className="absolute inset-x-3 -bottom-[7px] h-0.5 rounded-full bg-[var(--accent-phoenix)]"
+                    className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[var(--accent-phoenix)]"
                   />
                 ) : null}
               </button>
@@ -401,7 +400,7 @@ export const TopBar = React.memo(function TopBar({
               <TooltipContent>Rekam telemetri untuk ekspor CSV</TooltipContent>
             </Tooltip>
 
-            {recordedCount > 0 ? (
+            {!isRecording && recordedCount > 0 ? (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button

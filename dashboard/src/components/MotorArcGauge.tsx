@@ -33,10 +33,10 @@ export const MotorArcGauge = React.memo(function MotorArcGauge({
 
   return (
     <div className="flex flex-col items-center">
-      <div className="relative flex w-full max-w-[240px] flex-col items-center">
+      <div className="relative flex w-full max-w-[228px] flex-col items-center">
         <svg
           viewBox="0 0 200 110"
-          className="h-[116px] w-full overflow-visible"
+          className="h-[104px] w-full overflow-visible"
           role="img"
           aria-label={`Gauge kecepatan motor ${rpm.toFixed(0)} RPM (${Math.round(ratio * 100)}% dari ${maxRpm} RPM), PWM ${pwm}`}
         >

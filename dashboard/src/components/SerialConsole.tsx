@@ -130,20 +130,20 @@ export const SerialConsole = React.memo(function SerialConsole({
         />
 
         <div className="flex items-center gap-3">
-          <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--ink-secondary)]">
+          <div className="flex shrink-0 items-center gap-2 text-xs text-foreground">
             <Switch
               id={filterId}
               size="sm"
-              aria-label="Sembunyikan frame telemetri T"
+              aria-label="Sembunyikan baris telemetri 20 Hz"
               checked={hideTelemetry}
               onCheckedChange={handleToggleHideTelemetry}
-              className="data-[state=checked]:bg-[var(--accent-rpm)]"
+              className="data-[state=checked]:bg-[var(--accent-phoenix)]"
             />
             <label
               htmlFor={filterId}
-              className="cursor-pointer whitespace-nowrap select-none"
+              className="cursor-pointer whitespace-nowrap select-none font-medium"
             >
-              Filter T,...
+              Sembunyikan Telemetri
             </label>
           </div>
 
@@ -153,7 +153,7 @@ export const SerialConsole = React.memo(function SerialConsole({
             size="xs"
             onClick={onClearLogs}
             aria-label="Bersihkan log serial"
-            className="h-7 gap-1 rounded-sm px-2 text-xs text-muted-foreground hover:text-foreground"
+            className="h-7 gap-1 rounded-lg px-2 text-xs text-[var(--ink-secondary)] hover:text-foreground"
           >
             <Trash2 aria-hidden="true" className="size-3.5" />
             <span>Hapus</span>
@@ -164,7 +164,7 @@ export const SerialConsole = React.memo(function SerialConsole({
             variant="outline"
             size="xs"
             disabled={hydrated && (!connected || !cmdInput.trim())}
-            className="h-7 gap-1 rounded-sm border-input bg-card px-2.5 text-xs font-medium text-foreground shadow-none hover:border-[var(--border-strong)] dark:bg-card"
+            className="h-7 gap-1 rounded-lg border-input bg-card px-2.5 text-xs font-medium text-foreground shadow-none hover:border-[var(--border-strong)] dark:bg-card"
           >
             <span>Kirim</span>
             <CornerDownLeft aria-hidden="true" className="size-3" />

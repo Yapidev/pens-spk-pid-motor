@@ -387,6 +387,27 @@
     outline-offset: 2px;
   }
 
+  :where(
+    a[href],
+    button,
+    summary,
+    select,
+    [role="button"],
+    [role="switch"],
+    [role="radio"],
+    [role="tab"],
+    [role="option"],
+    [role="slider"],
+    [role="combobox"]
+  ):not(:disabled, [aria-disabled="true"], [data-disabled]) {
+    cursor: pointer;
+  }
+
+  :where(button, select, input):disabled,
+  :where([aria-disabled="true"], [data-disabled]) {
+    cursor: not-allowed;
+  }
+
   /* Hilangkan spinner panah atas/bawah bawaan browser pada semua input number */
   input[type="number"]::-webkit-inner-spin-button,
   input[type="number"]::-webkit-outer-spin-button {

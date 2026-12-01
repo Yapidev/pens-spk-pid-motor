@@ -32,7 +32,7 @@ export const ComparePanel = React.memo(function ComparePanel({
             Overlay A/B ({runs.length}/3)
           </span>
           <span>
-            Kurva tersimpan ditumpuk pada t₀ step aktif untuk perbandingan kuantitatif.
+            Sumbu waktu terkunci di t = 0.0s (mode Triggered) agar semua kurva tetap diam dan mudah dibandingkan.
           </span>
         </div>
         <div className="flex items-center gap-1.5">

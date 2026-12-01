@@ -175,7 +175,7 @@ export const TopBar = React.memo(function TopBar({
 
           <span
             className={cn(
-              "font-mono text-xs font-medium tabular-nums",
+              "inline-block min-w-[104px] whitespace-nowrap font-mono text-xs font-medium tabular-nums",
               isConnected
                 ? "text-[var(--ink-secondary)]"
                 : connectionStatus === "error"
@@ -185,33 +185,6 @@ export const TopBar = React.memo(function TopBar({
           >
             {statusText}
           </span>
-
-          {connectionMode === "serial" && !webSerialSupported ? (
-            <span
-              role="status"
-              className="hidden items-center gap-1 text-xs text-[var(--accent-warn)] xl:inline-flex"
-            >
-              <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
-              Gunakan Chrome/Edge
-            </span>
-          ) : errorMessage ? (
-            <span
-              role="alert"
-              className="hidden items-center gap-1 text-xs font-medium text-[var(--accent-danger-ink)] xl:inline-flex"
-            >
-              <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
-              {errorMessage}
-            </span>
-          ) : statusNotice ? (
-            <span
-              role="status"
-              aria-live="polite"
-              className="hidden items-center gap-1 text-xs text-[var(--accent-ok)] xl:inline-flex"
-            >
-              <CheckCircle2 aria-hidden="true" className="size-3.5 shrink-0" />
-              {statusNotice}
-            </span>
-          ) : null}
         </div>
 
         {/* Center: Modern Flat Tab Navigation (Vercel / Linear style — zero dots, crisp underline) */}
@@ -345,27 +318,38 @@ export const TopBar = React.memo(function TopBar({
                 <TooltipContent>Putuskan koneksi</TooltipContent>
               </Tooltip>
             ) : (
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                onClick={onConnect}
-                disabled={
-                  hydrated &&
-                  (isConnecting ||
-                    (connectionMode === "serial" && !webSerialSupported))
-                }
-                className="h-8 gap-1.5 rounded-lg px-2.5 text-xs font-semibold shadow-none"
-              >
-                <PlugZap aria-hidden="true" className="size-3.5" />
-                <span>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="icon-sm"
+                    aria-label={
+                      isConnecting
+                        ? "Menghubungkan"
+                        : connectionMode === "serial"
+                          ? "Pilih Port USB"
+                          : "Hubungkan"
+                    }
+                    onClick={onConnect}
+                    disabled={
+                      hydrated &&
+                      (isConnecting ||
+                        (connectionMode === "serial" && !webSerialSupported))
+                    }
+                    className="size-8 rounded-lg shadow-none"
+                  >
+                    <PlugZap aria-hidden="true" className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
                   {isConnecting
-                    ? "..."
+                    ? "Menghubungkan..."
                     : connectionMode === "serial"
-                      ? "Port"
+                      ? "Pilih Port USB Serial"
                       : "Hubungkan"}
-                </span>
-              </Button>
+                </TooltipContent>
+              </Tooltip>
             )}
           </div>
 
@@ -382,7 +366,7 @@ export const TopBar = React.memo(function TopBar({
                   aria-pressed={isRecording}
                   onClick={onToggleRecording}
                   className={cn(
-                    "h-8 gap-1.5 rounded-lg px-2.5 font-mono text-xs shadow-none",
+                    "h-8 min-w-[80px] gap-1.5 rounded-lg px-2.5 font-mono text-xs shadow-none",
                     isRecording
                       ? "border-[var(--accent-danger-border)] bg-[var(--accent-danger-bg)] font-medium text-[var(--accent-danger-ink)] hover:bg-[var(--accent-danger-bg)] hover:text-[var(--accent-danger-ink)] dark:border-[var(--accent-danger-border)] dark:bg-[var(--accent-danger-bg)]"
                       : "border-input bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-foreground dark:bg-[var(--bg-canvas)]"
@@ -490,6 +474,34 @@ export const TopBar = React.memo(function TopBar({
           </div>
         </div>
       </div>
+
+      {/* Zero-CLS floating status toast */}
+      {connectionMode === "serial" && !webSerialSupported ? (
+        <div
+          role="status"
+          className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-lg border border-[var(--accent-warn-border)] bg-[var(--bg-surface)]/95 px-3 py-1.5 text-xs font-medium text-[var(--accent-warn)] shadow-lg backdrop-blur-xs"
+        >
+          <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
+          <span>Gunakan Chrome atau Edge untuk Web Serial USB</span>
+        </div>
+      ) : errorMessage ? (
+        <div
+          role="alert"
+          className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-lg border border-[var(--accent-danger-border)] bg-[var(--bg-surface)]/95 px-3 py-1.5 text-xs font-medium text-[var(--accent-danger-ink)] shadow-lg backdrop-blur-xs"
+        >
+          <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
+          <span>{errorMessage}</span>
+        </div>
+      ) : statusNotice ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-lg border border-[var(--accent-ok-border)] bg-[var(--bg-surface)]/95 px-3 py-1.5 text-xs font-medium text-[var(--accent-ok)] shadow-lg backdrop-blur-xs"
+        >
+          <CheckCircle2 aria-hidden="true" className="size-3.5 shrink-0" />
+          <span>{statusNotice}</span>
+        </div>
+      ) : null}
     </header>
   );
 });

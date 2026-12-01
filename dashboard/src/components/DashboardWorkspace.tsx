@@ -982,7 +982,7 @@ export function DashboardWorkspace() {
       const s = samples[i];
       if (s.elapsedSec < t0) continue;
       const relSec = s.elapsedSec - t0;
-      if (relSec > 15) break;
+      if (relSec > 20) break;
       pts.push({ relSec, rpm: s.rpm, sp: s.setpoint });
     }
     if (pts.length < 3) return;
@@ -1209,6 +1209,7 @@ export function DashboardWorkspace() {
             ghostRuns={ghostRuns}
             fopdtModel={fopdtModel}
             showFopdtOverlay={showFopdtOverlay}
+            isCompareView={activeView === "compare"}
             onPinRun={handlePinRun}
             onClearPlot={handleClearPlot}
             onExportPngSuccess={handleExportPngSuccess}

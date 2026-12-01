@@ -29,6 +29,7 @@ interface StepResponseChartProps {
   ghostRuns: SavedRunSnapshot[];
   fopdtModel: FopdtModel | null;
   showFopdtOverlay: boolean;
+  isCompareView?: boolean;
   onPinRun: () => void;
   onClearPlot: () => void;
   onExportPngSuccess?: () => void;
@@ -142,11 +143,38 @@ function readChartPalette(scheme: ResolvedColorScheme): ChartPalette {
 
 function getVisibleRange(
   source: TelemetrySample[],
-  timeWindow: TimeWindow
-): { startIdx: number; endIdx: number } {
+  timeWindow: TimeWindow,
+  alignTrigger: boolean,
+  stepStartSec: number | null
+): { startIdx: number; endIdx: number; tOffset: number } {
   const len = source.length;
-  if (len === 0) return { startIdx: 0, endIdx: 0 };
-  if (timeWindow === 0) return { startIdx: 0, endIdx: len };
+  if (len === 0) return { startIdx: 0, endIdx: 0, tOffset: 0 };
+
+  if (alignTrigger) {
+    if (stepStartSec === null) return { startIdx: 0, endIdx: 0, tOffset: 0 };
+    let lo = 0;
+    let hi = len;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (source[mid].elapsedSec < stepStartSec) lo = mid + 1;
+      else hi = mid;
+    }
+    const startIdx = lo;
+    if (startIdx >= len) return { startIdx: 0, endIdx: 0, tOffset: stepStartSec };
+    if (timeWindow === 0) return { startIdx, endIdx: len, tOffset: stepStartSec };
+
+    const maxT = stepStartSec + timeWindow;
+    let endIdx = len;
+    for (let i = startIdx; i < len; i++) {
+      if (source[i].elapsedSec > maxT) {
+        endIdx = i + 1;
+        break;
+      }
+    }
+    return { startIdx, endIdx: Math.min(endIdx, len), tOffset: stepStartSec };
+  }
+
+  if (timeWindow === 0) return { startIdx: 0, endIdx: len, tOffset: 0 };
 
   const latestT = source[len - 1].elapsedSec;
   const minT = latestT - timeWindow;
@@ -157,7 +185,7 @@ function getVisibleRange(
       break;
     }
   }
-  return { startIdx, endIdx: len };
+  return { startIdx, endIdx: len, tOffset: 0 };
 }
 
 function computeDomains(
@@ -165,9 +193,12 @@ function computeDomains(
   startIdx: number,
   endIdx: number,
   timeWindow: TimeWindow,
-  ghostRuns: SavedRunSnapshot[]
+  ghostRuns: SavedRunSnapshot[],
+  alignTrigger: boolean,
+  tOffset: number
 ): ChartDomains {
-  if (endIdx <= startIdx) {
+  const hasVisibleGhost = ghostRuns.some((r) => r.visible && r.points.length >= 2);
+  if (endIdx <= startIdx && !(alignTrigger && hasVisibleGhost)) {
     return {
       tMin: 0,
       tMax: timeWindow === 0 ? 20 : timeWindow,
@@ -179,13 +210,32 @@ function computeDomains(
     };
   }
 
-  const firstT = source[startIdx].elapsedSec;
-  const lastT = source[endIdx - 1].elapsedSec;
-  const tMin = timeWindow === 0 ? firstT : Math.max(0, lastT - timeWindow);
-  const tMax =
-    timeWindow === 0
-      ? Math.max(firstT + 5, lastT)
-      : Math.max(tMin + timeWindow, lastT);
+  let tMin: number;
+  let tMax: number;
+
+  if (alignTrigger) {
+    let maxGhostRel = 0;
+    for (const run of ghostRuns) {
+      if (!run.visible || run.points.length === 0) continue;
+      const lastRel = run.points[run.points.length - 1].relSec;
+      if (lastRel > maxGhostRel) maxGhostRel = lastRel;
+    }
+    const activeDur =
+      endIdx > startIdx ? Math.max(0, source[endIdx - 1].elapsedSec - tOffset) : 0;
+    tMin = 0;
+    tMax =
+      timeWindow === 0
+        ? Math.max(10, Math.ceil(Math.max(maxGhostRel, activeDur)))
+        : timeWindow;
+  } else {
+    const firstT = source[startIdx].elapsedSec;
+    const lastT = source[endIdx - 1].elapsedSec;
+    tMin = timeWindow === 0 ? firstT : Math.max(0, lastT - timeWindow);
+    tMax =
+      timeWindow === 0
+        ? Math.max(firstT + 5, lastT)
+        : Math.max(tMin + timeWindow, lastT);
+  }
 
   let maxVal = 150;
   let minVal = 0;
@@ -210,6 +260,11 @@ function computeDomains(
     if (run.metrics.peakRpm !== null) {
       if (run.metrics.peakRpm > maxVal) maxVal = run.metrics.peakRpm;
       if (run.metrics.peakRpm < minVal) minVal = run.metrics.peakRpm;
+    }
+    for (let i = 0; i < run.points.length; i++) {
+      const r = run.points[i].rpm;
+      if (r > maxVal) maxVal = r;
+      if (r < minVal) minVal = r;
     }
   }
 
@@ -247,6 +302,7 @@ export const StepResponseChart = React.memo(function StepResponseChart({
   ghostRuns,
   fopdtModel,
   showFopdtOverlay,
+  isCompareView = false,
   onPinRun,
   onClearPlot,
   onExportPngSuccess,
@@ -258,8 +314,11 @@ export const StepResponseChart = React.memo(function StepResponseChart({
   const [subTrace, setSubTrace] = useState<SubTraceMode>("pwm");
   const [showBand, setShowBand] = useState(true);
   const [isFrozen, setIsFrozen] = useState(false);
+  const [alignTrigger, setAlignTrigger] = useState(isCompareView);
   const [hoverInfo, setHoverInfo] = useState<{
     sample: TelemetrySample;
+    displayTimeSec: number;
+    isRelativeTime: boolean;
     x: number;
     y: number;
   } | null>(null);
@@ -267,6 +326,7 @@ export const StepResponseChart = React.memo(function StepResponseChart({
 
   const frozenSamplesRef = useRef<TelemetrySample[]>([]);
   const isFrozenRef = useRef(false);
+  const alignTriggerRef = useRef(isCompareView);
   const timeWindowRef = useRef<TimeWindow>(20);
   const subTraceRef = useRef<SubTraceMode>("pwm");
   const showBandRef = useRef(true);
@@ -285,7 +345,12 @@ export const StepResponseChart = React.memo(function StepResponseChart({
   });
 
   useEffect(() => {
+    setAlignTrigger(isCompareView);
+  }, [isCompareView]);
+
+  useEffect(() => {
     isFrozenRef.current = isFrozen;
+    alignTriggerRef.current = alignTrigger;
     timeWindowRef.current = timeWindow;
     subTraceRef.current = subTrace;
     showBandRef.current = showBand;
@@ -297,6 +362,7 @@ export const StepResponseChart = React.memo(function StepResponseChart({
     needsRedrawRef.current = true;
   }, [
     isFrozen,
+    alignTrigger,
     timeWindow,
     subTrace,
     showBand,
@@ -342,10 +408,8 @@ export const StepResponseChart = React.memo(function StepResponseChart({
 
     const applySize = (rawW: number, rawH: number) => {
       const nextWidth = Math.floor(rawW);
-      const measuredHeight = Math.floor(rawH);
+      const nextHeight = Math.max(240, Math.floor(rawH));
       if (nextWidth > 0) {
-        const nextHeight =
-          measuredHeight >= 260 ? measuredHeight : nextWidth < 640 ? 320 : 400;
         setCanvasSize((prev) =>
           prev.width === nextWidth && prev.height === nextHeight
             ? prev
@@ -416,6 +480,7 @@ export const StepResponseChart = React.memo(function StepResponseChart({
 
     const source = isFrozenRef.current ? frozenSamplesRef.current : samplesRef.current;
     const tw = timeWindowRef.current;
+    const at = alignTriggerRef.current;
     const st = subTraceRef.current;
     const sb = showBandRef.current;
     const m = metricsRef.current;
@@ -425,9 +490,16 @@ export const StepResponseChart = React.memo(function StepResponseChart({
     const fonts = fontsRef.current;
     const pal = paletteRef.current;
 
-    const { startIdx, endIdx } = getVisibleRange(source, tw);
+    const { startIdx, endIdx, tOffset } = getVisibleRange(
+      source,
+      tw,
+      at,
+      m.hasStep ? m.stepStartTimeSec : null
+    );
     const visibleCount = endIdx - startIdx;
-    const domains = computeDomains(source, startIdx, endIdx, tw, ghosts);
+    const hasVisibleGhost = ghosts.some((r) => r.visible && r.points.length >= 2);
+    const domains = computeDomains(source, startIdx, endIdx, tw, ghosts, at, tOffset);
+    const tOf = (elapsedSec: number) => elapsedSec - tOffset;
 
     const { padLeft, plotW, mainH, subH, mainTop, subTop } = lay;
     const {
@@ -489,7 +561,11 @@ export const StepResponseChart = React.memo(function StepResponseChart({
       ctx.stroke();
 
       ctx.fillStyle = pal.inkMuted;
-      ctx.fillText(`${tVal.toFixed(1)}s`, x, subTop + subH + 6);
+      ctx.fillText(
+        at ? (tVal === 0 ? "0.0s" : `+${tVal.toFixed(1)}s`) : `${tVal.toFixed(1)}s`,
+        x,
+        subTop + subH + 6
+      );
     }
 
     // Main Y-axis ticks (RPM — supports bidirectional)
@@ -576,11 +652,11 @@ export const StepResponseChart = React.memo(function StepResponseChart({
       subTop + 4
     );
 
-    if (visibleCount > 0) {
-      const latest = source[endIdx - 1];
+    if (visibleCount > 0 || (at && hasVisibleGhost)) {
+      const latest = visibleCount > 0 ? source[endIdx - 1] : null;
 
       // ±2% Tolerance Band
-      if (sb && latest.mode === 1 && Math.abs(latest.setpoint) >= 5) {
+      if (latest && sb && latest.mode === 1 && Math.abs(latest.setpoint) >= 5) {
         const tol = Math.max(Math.abs(latest.setpoint) * 0.02, 2.0);
         const yHi = yRpmOf(latest.setpoint + tol);
         const yLo = yRpmOf(latest.setpoint - tol);
@@ -589,13 +665,9 @@ export const StepResponseChart = React.memo(function StepResponseChart({
       }
 
       // Step Start (t0) & Settling Time (Ts)
-      if (
-        m.hasStep &&
-        m.stepStartTimeSec !== null &&
-        m.stepStartTimeSec >= tMin &&
-        m.stepStartTimeSec <= tMax
-      ) {
-        const sx = Math.round(xOf(m.stepStartTimeSec)) + 0.5;
+      const stepT = m.hasStep && m.stepStartTimeSec !== null ? tOf(m.stepStartTimeSec) : null;
+      if (stepT !== null && stepT >= tMin && stepT <= tMax) {
+        const sx = Math.round(xOf(stepT)) + 0.5;
         ctx.save();
         ctx.strokeStyle = pal.stepLine;
         ctx.setLineDash([3, 3]);
@@ -619,9 +691,9 @@ export const StepResponseChart = React.memo(function StepResponseChart({
         m.stepStartTimeSec !== null &&
         m.settlingTimeSec !== null
       ) {
-        const tsAbs = m.stepStartTimeSec + m.settlingTimeSec;
-        if (tsAbs >= tMin && tsAbs <= tMax) {
-          const tx = Math.round(xOf(tsAbs)) + 0.5;
+        const tsPlot = tOf(m.stepStartTimeSec + m.settlingTimeSec);
+        if (tsPlot >= tMin && tsPlot <= tMax) {
+          const tx = Math.round(xOf(tsPlot)) + 0.5;
           ctx.save();
           ctx.strokeStyle = pal.tsLine;
           ctx.setLineDash([3, 3]);
@@ -641,78 +713,80 @@ export const StepResponseChart = React.memo(function StepResponseChart({
       }
 
       // Sub-trace
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(padLeft, subTop, plotW, subH);
-      ctx.clip();
+      if (visibleCount > 0) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(padLeft, subTop, plotW, subH);
+        ctx.clip();
 
-      if (st === "pwm") {
-        const zeroY = yPwmOf(0);
-        ctx.beginPath();
-        for (let i = startIdx; i < endIdx; i++) {
-          const s = source[i];
-          const x = xOf(s.elapsedSec);
-          const y = yPwmOf(s.pwm);
-          if (i === startIdx) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.lineTo(xOf(source[endIdx - 1].elapsedSec), zeroY);
-        ctx.lineTo(xOf(source[startIdx].elapsedSec), zeroY);
-        ctx.closePath();
-        ctx.fillStyle = pal.pwmFill;
-        ctx.fill();
+        if (st === "pwm") {
+          const zeroY = yPwmOf(0);
+          ctx.beginPath();
+          for (let i = startIdx; i < endIdx; i++) {
+            const s = source[i];
+            const x = xOf(tOf(s.elapsedSec));
+            const y = yPwmOf(s.pwm);
+            if (i === startIdx) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.lineTo(xOf(tOf(source[endIdx - 1].elapsedSec)), zeroY);
+          ctx.lineTo(xOf(tOf(source[startIdx].elapsedSec)), zeroY);
+          ctx.closePath();
+          ctx.fillStyle = pal.pwmFill;
+          ctx.fill();
 
-        ctx.beginPath();
-        for (let i = startIdx; i < endIdx; i++) {
-          const s = source[i];
-          const x = xOf(s.elapsedSec);
-          const y = yPwmOf(s.pwm);
-          if (i === startIdx) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.strokeStyle = pal.pwmStroke;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      } else if (st === "current") {
-        ctx.beginPath();
-        for (let i = startIdx; i < endIdx; i++) {
-          const s = source[i];
-          const x = xOf(s.elapsedSec);
-          const y = yCurOf(s.currentAmp);
-          if (i === startIdx) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.lineTo(xOf(source[endIdx - 1].elapsedSec), subTop + subH);
-        ctx.lineTo(xOf(source[startIdx].elapsedSec), subTop + subH);
-        ctx.closePath();
-        ctx.fillStyle = pal.bandFill;
-        ctx.fill();
+          ctx.beginPath();
+          for (let i = startIdx; i < endIdx; i++) {
+            const s = source[i];
+            const x = xOf(tOf(s.elapsedSec));
+            const y = yPwmOf(s.pwm);
+            if (i === startIdx) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = pal.pwmStroke;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        } else if (st === "current") {
+          ctx.beginPath();
+          for (let i = startIdx; i < endIdx; i++) {
+            const s = source[i];
+            const x = xOf(tOf(s.elapsedSec));
+            const y = yCurOf(s.currentAmp);
+            if (i === startIdx) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.lineTo(xOf(tOf(source[endIdx - 1].elapsedSec)), subTop + subH);
+          ctx.lineTo(xOf(tOf(source[startIdx].elapsedSec)), subTop + subH);
+          ctx.closePath();
+          ctx.fillStyle = pal.bandFill;
+          ctx.fill();
 
-        ctx.beginPath();
-        for (let i = startIdx; i < endIdx; i++) {
-          const s = source[i];
-          const x = xOf(s.elapsedSec);
-          const y = yCurOf(s.currentAmp);
-          if (i === startIdx) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
+          ctx.beginPath();
+          for (let i = startIdx; i < endIdx; i++) {
+            const s = source[i];
+            const x = xOf(tOf(s.elapsedSec));
+            const y = yCurOf(s.currentAmp);
+            if (i === startIdx) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = pal.ok;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          for (let i = startIdx; i < endIdx; i++) {
+            const s = source[i];
+            const x = xOf(tOf(s.elapsedSec));
+            const y = yErrOf(s.error);
+            if (i === startIdx) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = pal.danger;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
         }
-        ctx.strokeStyle = pal.ok;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      } else {
-        ctx.beginPath();
-        for (let i = startIdx; i < endIdx; i++) {
-          const s = source[i];
-          const x = xOf(s.elapsedSec);
-          const y = yErrOf(s.error);
-          if (i === startIdx) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.strokeStyle = pal.danger;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
+        ctx.restore();
       }
-      ctx.restore();
 
       // Main traces: Ghost Overlays + FOPDT Model + Setpoint + Actual RPM
       ctx.save();
@@ -720,8 +794,14 @@ export const StepResponseChart = React.memo(function StepResponseChart({
       ctx.rect(padLeft, mainTop, plotW, mainH);
       ctx.clip();
 
-      // A/B Ghost Run Overlays (aligned to active step t0)
-      const ghostOriginT = m.stepStartTimeSec ?? source[startIdx].elapsedSec;
+      // A/B Ghost Run Overlays (anchored to 0.0s in Triggered mode, or active step t0 in Live mode)
+      const ghostOriginT = at
+        ? 0
+        : m.stepStartTimeSec !== null
+          ? m.stepStartTimeSec
+          : visibleCount > 0
+            ? source[startIdx].elapsedSec
+            : 0;
       for (const run of ghosts) {
         if (!run.visible || run.points.length < 2) continue;
         ctx.save();
@@ -740,11 +820,38 @@ export const StepResponseChart = React.memo(function StepResponseChart({
             ctx.lineTo(x, y);
           }
         }
-        ctx.strokeStyle = run.color;
-        ctx.globalAlpha = 0.72;
-        ctx.lineWidth = 1.6;
-        ctx.setLineDash([4, 3]);
-        ctx.stroke();
+        if (started) {
+          ctx.strokeStyle = run.color;
+          ctx.globalAlpha = 0.82;
+          ctx.lineWidth = 1.65;
+          ctx.setLineDash([5, 3]);
+          ctx.stroke();
+        }
+
+        // End-of-pin marker + faint steady-state continuation tail
+        const lastPt = run.points[run.points.length - 1];
+        const lastAbsT = ghostOriginT + lastPt.relSec;
+        const lastY = yRpmOf(lastPt.rpm);
+        if (lastAbsT >= tMin && lastAbsT <= tMax) {
+          const lastX = xOf(lastAbsT);
+          ctx.setLineDash([]);
+          ctx.fillStyle = run.color;
+          ctx.globalAlpha = 0.85;
+          ctx.beginPath();
+          ctx.arc(lastX, lastY, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (lastAbsT < tMax && ghostOriginT <= tMax) {
+          const tailStartX = Math.max(padLeft, xOf(lastAbsT));
+          ctx.beginPath();
+          ctx.moveTo(tailStartX, lastY);
+          ctx.lineTo(padLeft + plotW, lastY);
+          ctx.strokeStyle = run.color;
+          ctx.globalAlpha = 0.28;
+          ctx.lineWidth = 1.15;
+          ctx.setLineDash([2, 4]);
+          ctx.stroke();
+        }
         ctx.restore();
       }
 
@@ -754,7 +861,7 @@ export const StepResponseChart = React.memo(function StepResponseChart({
         ctx.beginPath();
         let started = false;
         for (const pt of fopdt.predictedPoints) {
-          const absT = fopdt.stepStartSec + pt.relSec;
+          const absT = tOf(fopdt.stepStartSec + pt.relSec);
           if (absT < tMin - 0.5 || absT > tMax + 0.5) continue;
           const x = xOf(absT);
           const y = yRpmOf(pt.rpm);
@@ -772,59 +879,61 @@ export const StepResponseChart = React.memo(function StepResponseChart({
         ctx.restore();
       }
 
-      // Setpoint trace
-      ctx.beginPath();
-      for (let i = startIdx; i < endIdx; i++) {
-        const s = source[i];
-        const x = xOf(s.elapsedSec);
-        const y = yRpmOf(s.setpoint);
-        if (i === startIdx) {
-          ctx.moveTo(x, y);
-        } else {
-          ctx.lineTo(x, yRpmOf(source[i - 1].setpoint));
-          ctx.lineTo(x, y);
+      if (visibleCount > 0) {
+        // Setpoint trace
+        ctx.beginPath();
+        for (let i = startIdx; i < endIdx; i++) {
+          const s = source[i];
+          const x = xOf(tOf(s.elapsedSec));
+          const y = yRpmOf(s.setpoint);
+          if (i === startIdx) {
+            ctx.moveTo(x, y);
+          } else {
+            ctx.lineTo(x, yRpmOf(source[i - 1].setpoint));
+            ctx.lineTo(x, y);
+          }
         }
-      }
-      ctx.strokeStyle = pal.sp;
-      ctx.lineWidth = 1.6;
-      ctx.setLineDash([5, 4]);
-      ctx.stroke();
-      ctx.setLineDash([]);
+        ctx.strokeStyle = pal.sp;
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([5, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
 
-      // Actual RPM trace
-      ctx.beginPath();
-      for (let i = startIdx; i < endIdx; i++) {
-        const s = source[i];
-        const x = xOf(s.elapsedSec);
-        const y = yRpmOf(s.rpm);
-        if (i === startIdx) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.strokeStyle = pal.rpm;
-      ctx.lineWidth = 2;
-      ctx.lineJoin = "round";
-      ctx.stroke();
+        // Actual RPM trace
+        ctx.beginPath();
+        for (let i = startIdx; i < endIdx; i++) {
+          const s = source[i];
+          const x = xOf(tOf(s.elapsedSec));
+          const y = yRpmOf(s.rpm);
+          if (i === startIdx) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = pal.rpm;
+        ctx.lineWidth = 2;
+        ctx.lineJoin = "round";
+        ctx.stroke();
 
-      // Peak Overshoot dot
-      if (
-        m.hasStep &&
-        m.overshootPct !== null &&
-        m.overshootPct > 0.5 &&
-        m.stepStartTimeSec !== null &&
-        m.peakTimeSec !== null &&
-        m.peakRpm !== null
-      ) {
-        const peakT = m.stepStartTimeSec + m.peakTimeSec;
-        if (peakT >= tMin && peakT <= tMax) {
-          const px = xOf(peakT);
-          const py = yRpmOf(m.peakRpm);
-          ctx.fillStyle = pal.danger;
-          ctx.beginPath();
-          ctx.arc(px, py, 3.5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = pal.peakStroke;
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
+        // Peak Overshoot dot
+        if (
+          m.hasStep &&
+          m.overshootPct !== null &&
+          m.overshootPct > 0.5 &&
+          m.stepStartTimeSec !== null &&
+          m.peakTimeSec !== null &&
+          m.peakRpm !== null
+        ) {
+          const peakT = tOf(m.stepStartTimeSec + m.peakTimeSec);
+          if (peakT >= tMin && peakT <= tMax) {
+            const px = xOf(peakT);
+            const py = yRpmOf(m.peakRpm);
+            ctx.fillStyle = pal.danger;
+            ctx.beginPath();
+            ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = pal.peakStroke;
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          }
         }
       }
 
@@ -832,9 +941,9 @@ export const StepResponseChart = React.memo(function StepResponseChart({
 
       // Hover Crosshair
       const hIdx = hoverIdxRef.current;
-      if (hIdx !== null && hIdx >= startIdx && hIdx < endIdx) {
+      if (visibleCount > 0 && hIdx !== null && hIdx >= startIdx && hIdx < endIdx) {
         const hs = source[hIdx];
-        const hx = Math.round(xOf(hs.elapsedSec)) + 0.5;
+        const hx = Math.round(xOf(tOf(hs.elapsedSec))) + 0.5;
         const hyRpm = yRpmOf(hs.rpm);
         const hySp = yRpmOf(hs.setpoint);
 
@@ -908,7 +1017,14 @@ export const StepResponseChart = React.memo(function StepResponseChart({
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const source = isFrozenRef.current ? frozenSamplesRef.current : samplesRef.current;
-    const { startIdx, endIdx } = getVisibleRange(source, timeWindowRef.current);
+    const at = alignTriggerRef.current;
+    const m = metricsRef.current;
+    const { startIdx, endIdx, tOffset } = getVisibleRange(
+      source,
+      timeWindowRef.current,
+      at,
+      m.hasStep ? m.stepStartTimeSec : null
+    );
     if (endIdx <= startIdx) return;
 
     const rect = e.currentTarget.getBoundingClientRect();
@@ -929,7 +1045,9 @@ export const StepResponseChart = React.memo(function StepResponseChart({
       startIdx,
       endIdx,
       timeWindowRef.current,
-      ghostRunsRef.current
+      ghostRunsRef.current,
+      at,
+      tOffset
     );
     const targetT = tMin + ((x - padLeft) / plotW) * (tMax - tMin);
 
@@ -937,13 +1055,13 @@ export const StepResponseChart = React.memo(function StepResponseChart({
     let hi = endIdx - 1;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (source[mid].elapsedSec < targetT) lo = mid + 1;
+      if (source[mid].elapsedSec - tOffset < targetT) lo = mid + 1;
       else hi = mid;
     }
     if (
       lo > startIdx &&
-      Math.abs(source[lo - 1].elapsedSec - targetT) <
-        Math.abs(source[lo].elapsedSec - targetT)
+      Math.abs(source[lo - 1].elapsedSec - tOffset - targetT) <
+        Math.abs(source[lo].elapsedSec - tOffset - targetT)
     ) {
       lo = lo - 1;
     }
@@ -961,7 +1079,13 @@ export const StepResponseChart = React.memo(function StepResponseChart({
       hoverIdxRef.current = lo;
       needsRedrawRef.current = true;
     }
-    setHoverInfo({ sample: source[lo], x: tx, y: ty });
+    setHoverInfo({
+      sample: source[lo],
+      displayTimeSec: source[lo].elapsedSec - tOffset,
+      isRelativeTime: at,
+      x: tx,
+      y: ty,
+    });
   };
 
   const handleMouseLeave = () => {
@@ -1195,6 +1319,31 @@ export const StepResponseChart = React.memo(function StepResponseChart({
                 type="button"
                 variant="outline"
                 size="xs"
+                aria-pressed={alignTrigger}
+                onClick={() => setAlignTrigger((v) => !v)}
+                className={cn(
+                  "h-7 rounded-lg px-2 font-mono text-[0.6875rem] font-medium shadow-none",
+                  alignTrigger
+                    ? "border-[var(--accent-sp-border)] bg-[var(--accent-sp-bg)] text-[var(--accent-sp)] hover:bg-[var(--accent-sp-bg)] hover:text-[var(--accent-sp)] dark:border-[var(--accent-sp-border)] dark:bg-[var(--accent-sp-bg)]"
+                    : "border-input bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-foreground dark:bg-[var(--bg-canvas)]"
+                )}
+              >
+                t=0
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {alignTrigger
+                ? "Mode Triggered aktif: sumbu waktu terkunci di 0.0s agar semua kurva perbandingan tetap diam"
+                : "Kunci sumbu waktu di t₀ = 0.0s untuk membandingkan kurva tanpa scrolling"}
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
                 disabled={!metrics.hasStep}
                 onClick={onPinRun}
                 className="h-7 gap-1 rounded-lg border-input bg-[var(--bg-canvas)] px-2 text-xs font-medium text-[var(--ink-secondary)] shadow-none hover:border-[var(--border-strong)] hover:text-foreground dark:bg-[var(--bg-canvas)]"
@@ -1273,15 +1422,17 @@ export const StepResponseChart = React.memo(function StepResponseChart({
 
       {/* Full-Bleed Canvas Workspace */}
       <figure className="m-0 flex min-h-0 flex-1 flex-col p-1.5">
-        <div ref={canvasWrapRef} className="relative min-h-[280px] w-full flex-1 select-none">
+        <div
+          ref={canvasWrapRef}
+          className="relative min-h-[340px] w-full flex-1 overflow-hidden select-none sm:min-h-[380px]"
+        >
           <canvas
             ref={canvasRef}
             role="img"
             aria-label={chartSummary}
-            style={{ width: canvasSize.width, height: canvasSize.height }}
             onMouseMove={handleMouseMove}
             onMouseLeave={handleMouseLeave}
-            className="block max-w-full cursor-crosshair"
+            className="absolute inset-0 block size-full cursor-crosshair"
           />
 
           {hoverInfo ? (
@@ -1292,7 +1443,11 @@ export const StepResponseChart = React.memo(function StepResponseChart({
               className="pointer-events-none absolute left-0 top-0 w-[212px] rounded-lg border border-[var(--border-control)] bg-[var(--bg-surface)]/95 px-2.5 py-2 font-mono text-[0.6875rem] tabular-nums shadow-md backdrop-blur-xs will-change-transform"
             >
               <div className="mb-1 flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-1 text-[var(--ink-muted)]">
-                <span>t = {hoverInfo.sample.elapsedSec.toFixed(2)}s</span>
+                <span>
+                  {hoverInfo.isRelativeTime
+                    ? `Δt = +${hoverInfo.displayTimeSec.toFixed(2)}s`
+                    : `t = ${hoverInfo.displayTimeSec.toFixed(2)}s`}
+                </span>
                 <span>
                   {hoverInfo.sample.voltage.toFixed(1)} V /{" "}
                   {hoverInfo.sample.currentAmp.toFixed(2)} A

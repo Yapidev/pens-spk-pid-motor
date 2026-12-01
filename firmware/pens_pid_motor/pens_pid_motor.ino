@@ -875,8 +875,18 @@ void runControlStep(uint32_t nowMs, float dtSec, long pulses, uint32_t edgeUs) {
   if (pulses != 0 && g_haveWindowEdge) {
     const uint32_t spanUs = edgeUs - g_prevWindowEdgeUs;
     g_rpmMt = (spanUs > 0) ? ((float)pulses * 60.0e6f) / (g_motorPpr * (float)spanUs) : g_rpmFreq;
+  } else if (pulses != 0) {
+    g_rpmMt = g_rpmFreq;
   } else {
-    g_rpmMt = (pulses == 0) ? 0.0f : g_rpmFreq;
+    // Tidak ada tepi di jendela ini: tahan nilai terakhir, dibatasi oleh kecepatan
+    // tertinggi yang masih mungkin (1 hitungan sejak tepi terakhir). Diam > 250 ms = 0.
+    const uint32_t ageUs = micros() - g_prevWindowEdgeUs;
+    if (!g_haveWindowEdge || ageUs > 250000UL) {
+      g_rpmMt = 0.0f;
+    } else {
+      const float bound = 60.0e6f / (g_motorPpr * (float)ageUs);
+      g_rpmMt = constrain(g_rpmMt, -bound, bound);
+    }
   }
   if (pulses != 0) {
     g_prevWindowEdgeUs = edgeUs;
@@ -888,10 +898,12 @@ void runControlStep(uint32_t nowMs, float dtSec, long pulses, uint32_t edgeUs) {
   const uint32_t cyclePeriodUs = g_cyclePeriodUs;
   const uint32_t cycleStartUs = g_cycleStartUs;
   const int8_t cycleDir = g_cycleDir;
+  const uint32_t lastEdgeUs = g_lastEdgeUs;
   interrupts();
-  const uint32_t cycleAgeUs = micros() - cycleStartUs;
-  if (cyclePeriodUs == 0 || cycleAgeUs > 250000UL) {
-    g_rpmPeriod = 0.0f;  // tidak ada siklus utuh dalam 250 ms: dianggap diam
+  const uint32_t nowUs = micros();
+  const uint32_t cycleAgeUs = nowUs - cycleStartUs;
+  if (cyclePeriodUs == 0 || (nowUs - lastEdgeUs) > 250000UL) {
+    g_rpmPeriod = 0.0f;  // tidak ada tepi encoder selama 250 ms: dianggap diam
   } else {
     // jika siklus berjalan sudah lebih lama dari siklus terakhir, motor sedang melambat
     const uint32_t effUs = (cycleAgeUs > cyclePeriodUs) ? cycleAgeUs : cyclePeriodUs;

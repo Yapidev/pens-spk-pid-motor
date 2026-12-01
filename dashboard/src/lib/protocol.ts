@@ -81,6 +81,9 @@ export function parseSerialLine(
       return { type: "crcError", raw: line };
     }
     line = body;
+  } else if (line.includes("*")) {
+    // Ada penanda checksum tetapi digitnya rusak: perlakukan sebagai frame rusak
+    return { type: "crcError", raw: line };
   }
 
   // 1. Format CSV Terstruktur:

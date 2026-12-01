@@ -426,11 +426,9 @@ export function DashboardWorkspace() {
   // watchdog firmware menghentikan motor.
   useEffect(() => {
     const id = setInterval(() => {
-      if (
-        connectionModeRef.current !== "simulator" &&
-        deviceCrcRef.current &&
-        transportRef.current
-      ) {
+      // Dikirim sejak tersambung (firmware lama mengabaikan baris ini), supaya watchdog
+      // sudah aktif sebelum perintah START pertama.
+      if (connectionModeRef.current !== "simulator" && transportRef.current) {
         void transportRef.current.sendLine(frameLine("HB"));
       }
     }, 250);
